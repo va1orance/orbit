@@ -316,6 +316,16 @@ public class Main extends Activity {
         });
         worker.execute(() -> AbilityEngine.syncAgentMd(this));
 
+        if (path.isEmpty()) {
+            File[] cachedModels = listCachedModels();
+            if (cachedModels.length > 0) {
+                File first = cachedModels[0];
+                path = first.getAbsolutePath();
+                name = first.getName();
+                prefs.edit().putString("file", path).putString("name", name).apply();
+                autoOptimizeForModel(name);
+            }
+        }
         if (prefs.getBoolean("running", false)) {
             int prev = prefs.getInt("mode", 0);
             crashedMode = modes[prev >= 0 && prev < modes.length ? prev : 0];
@@ -472,7 +482,15 @@ public class Main extends Activity {
         }
         if (tts != null) tts.stop();
         if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            ComponentName googleStt = new ComponentName(
+                "com.google.android.tts",
+                "com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService");
+            try {
+                getPackageManager().getServiceInfo(googleStt, 0);
+                recognizer = SpeechRecognizer.createSpeechRecognizer(this, googleStt);
+            } catch (Exception ignored) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            }
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle params) { status.setText("Listening…"); }
                 @Override public void onBeginningOfSpeech() {}
@@ -481,8 +499,13 @@ public class Main extends Activity {
                 @Override public void onEndOfSpeech() { status.setText("Transcribing…"); }
                 @Override public void onError(int error) {
                     stopVoice();
-                    if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-                        status.setText("Voice error (" + error + ")");
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) return;
+                    String msg = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "Mic permission required"
+                        : error == SpeechRecognizer.ERROR_AUDIO ? "Mic busy or unavailable"
+                        : error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ? "Offline speech pack missing — check Google Speech settings"
+                        : "Voice error (" + error + ")";
+                    status.setText(msg);
+                    note(msg);
                 }
                 @Override public void onResults(Bundle results) {
                     stopVoice();
@@ -704,8 +727,85 @@ public class Main extends Activity {
         root.setKeepScreenOn(b);
     }
 
-    void pick() {
+    File modelsDir() {
+        File ext = getExternalFilesDir("models");
+        File d = ext != null ? ext : new File(getFilesDir(), "models");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    File[] listCachedModels() {
+        File[] files = modelsDir().listFiles((dir, n) -> n.toLowerCase(Locale.US).endsWith(".gguf"));
+        if (files == null) return new File[0];
+        Arrays.sort(files, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        return files;
+    }
+
+    String cleanForSpeech(String s) {
+        if (s == null) return "";
+        return s.replaceAll("(?s)<think>.*?</think>", "")
+                .replaceAll("[*`#_~>]+", "")
+                .replaceAll("https?://\\S+", "")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    void importGgufFromPicker() {
         if (!busy) startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1);
+    }
+
+    void pick() {
+        if (busy) return;
+        File[] cached = listCachedModels();
+        if (cached.length == 0) {
+            importGgufFromPicker();
+            return;
+        }
+        LinearLayout l = line(false);
+        l.setPadding(dp(20), dp(12), dp(20), dp(12));
+        l.addView(text("Cached models (" + cached.length + ") — tap to switch & auto-tune instantly:", 12, cOnSurfaceVar, false));
+        gap(l, 10);
+        final AlertDialog[] holder = new AlertDialog[1];
+        for (File f : cached) {
+            boolean active = f.getAbsolutePath().equals(path);
+            LinearLayout card = line(false);
+            card.setBackground(shape(active ? cSecondaryContainer : cSurfaceContainer, active ? cPrimary : cOutline, 16, true));
+            card.setPadding(dp(14), dp(12), dp(14), dp(12));
+            String sz = String.format(Locale.US, "%.2f GB", f.length() / (1024.0 * 1024.0 * 1024.0));
+            card.addView(text((active ? "✓  " : "") + f.getName(), 14, active ? cOnPrimaryContainer : cOnSurface, true));
+            card.addView(text(sz + (active ? "  ·  Active" : "  ·  Tap to activate"), 12, cOnSurfaceVar, false));
+            card.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                path = f.getAbsolutePath();
+                name = f.getName();
+                prefs.edit().putString("file", path).putString("name", name).apply();
+                String tuned = autoOptimizeForModel(name);
+                if (holder[0] != null) holder[0].dismiss();
+                reset();
+                note(tuned);
+            });
+            if (!active) {
+                gap(card, 6);
+                LinearLayout row = line(true);
+                row.addView(chip("Delete", cErrorBg, cOnError, 0, () -> {
+                    f.delete();
+                    if (holder[0] != null) holder[0].dismiss();
+                    note("Removed " + f.getName());
+                    pick();
+                }));
+                card.addView(row);
+            }
+            l.addView(card, -1, -2);
+            gap(l, 8);
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(l);
+        holder[0] = new AlertDialog.Builder(this)
+            .setTitle("Model Library")
+            .setView(sv)
+            .setPositiveButton("+ Import GGUF", (a, b) -> importGgufFromPicker())
+            .setNegativeButton("Close", null)
+            .show();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -716,12 +816,17 @@ public class Main extends Activity {
         lock(true);
         status.setText("Checking GGUF…");
         worker.execute(() -> {
-            File f = new File(getFilesDir(), UUID.randomUUID() + ".gguf");
+            File f = null;
             try {
-                String title = "Local model";
+                String title = "model-" + (System.currentTimeMillis() % 10000) + ".gguf";
                 try (android.database.Cursor c = getContentResolver().query(uri, new String[]{"_display_name"}, null, null, null)) {
-                    if (c != null && c.moveToFirst()) title = c.getString(0);
+                    if (c != null && c.moveToFirst() && c.getString(0) != null && !c.getString(0).trim().isEmpty()) {
+                        title = c.getString(0).trim();
+                    }
                 }
+                String safeName = title.replaceAll("[^a-zA-Z0-9._-]", "_");
+                if (!safeName.toLowerCase(Locale.US).endsWith(".gguf")) safeName += ".gguf";
+                f = new File(modelsDir(), safeName);
                 try (InputStream in = getContentResolver().openInputStream(uri); FileOutputStream out = new FileOutputStream(f)) {
                     if (in == null || in.read() != 71 || in.read() != 71 || in.read() != 85 || in.read() != 70)
                         throw new IOException("Choose a valid GGUF file");
@@ -734,25 +839,24 @@ public class Main extends Activity {
                         total += n;
                         if (total - mark >= 33554432) {
                             mark = total;
-                            String msg = "Importing  ·  " + (total >> 20) + " MB";
+                            String msg = "Caching  ·  " + (total >> 20) + " MB";
                             runOnUiThread(() -> status.setText(msg));
                         }
                     }
                 }
-                String label = title;
+                final File saved = f;
+                final String label = title;
                 runOnUiThread(() -> {
-                    String old = path;
-                    path = f.getPath();
+                    path = saved.getAbsolutePath();
                     name = label;
                     prefs.edit().putString("file", path).putString("name", name).apply();
-                    if (!old.isEmpty()) new File(old).delete();
                     String tuned = autoOptimizeForModel(label);
                     lock(false);
                     reset();
-                    note(tuned);
+                    note("Cached & tuned: " + tuned);
                 });
             } catch (Exception ex) {
-                f.delete();
+                if (f != null) f.delete();
                 runOnUiThread(() -> {
                     lock(false);
                     status.setText("Import failed");
@@ -857,7 +961,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v1.3")
+            .setTitle("Orbit Settings  ·  v1.4")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
@@ -1137,7 +1241,7 @@ public class Main extends Activity {
                         history += "<|im_start|>user\n" + q + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" + reply + "<|im_end|>\n";
                         renderAbilityCard(pa);
                         if (shouldSpeak && ttsReady && tts != null) {
-                            String spoken = disp.replaceAll("(?s)<think>.*?</think>", "").trim();
+                            String spoken = cleanForSpeech(disp);
                             if (!spoken.isEmpty()) tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
                         }
                     }
@@ -1190,7 +1294,7 @@ public class Main extends Activity {
                         chat.addView(esc, new LinearLayout.LayoutParams(-2, -2));
                     }
                     if (shouldSpeak && ttsReady && tts != null) {
-                        String spoken = disp.replaceAll("(?s)<think>.*?</think>", "").trim();
+                        String spoken = cleanForSpeech(disp);
                         if (!spoken.isEmpty()) tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
                     }
                 }
