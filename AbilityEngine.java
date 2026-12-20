@@ -313,11 +313,13 @@ public class AbilityEngine {
     }
 
     public static String stripBlocks(String text) {
-        String out = text.replaceAll("(?s)\\[\\[TOOL\\]\\].*?\\[{1,2}/TOOL\\]{1,2}", "");
+        String out = text.replaceAll("(?s)```[a-zA-Z]*\\s*\\[\\[(?:TOOL|CREATE_ABILITY|RUN_ABILITY)\\]\\].*?\\[{1,2}/(?:TOOL|CREATE_ABILITY|RUN_ABILITY)\\]{1,2}\\s*```", "");
+        out = out.replaceAll("(?s)\\[\\[TOOL\\]\\].*?\\[{1,2}/TOOL\\]{1,2}", "");
         out = out.replaceAll("(?s)\\[\\[CREATE_ABILITY\\]\\].*?\\[{1,2}/CREATE_ABILITY\\]{1,2}", "");
         out = out.replaceAll("(?s)\\[\\[RUN_ABILITY\\]\\].*?\\[{1,2}/RUN_ABILITY\\]{1,2}", "");
+        out = out.replaceAll("(?s)```[a-zA-Z]*\\s*```", "");
         out = out.replace("[[CONTINUE]]", "");
-        return out.trim();
+        return out.replaceAll("\\n{3,}", "\n\n").trim();
     }
 
     public static ParsedAction parseAndSave(Context ctx, String reply) {
