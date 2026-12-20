@@ -15,9 +15,14 @@ public class CloudClient {
     public static class Turn {
         public final String role;
         public final String content;
+        public final String imageBase64;
         public Turn(String role, String content) {
+            this(role, content, null);
+        }
+        public Turn(String role, String content, String imageBase64) {
             this.role = role;
             this.content = content;
+            this.imageBase64 = imageBase64;
         }
     }
 
@@ -32,7 +37,8 @@ public class CloudClient {
         "in detail", "comprehensive", "thorough", "latest", "current", "news", "today",
         "ability", "automate", "automation", "macro", "workflow",
         "and then", "then tap", "then click", "then type", "then scroll", "on my screen", "check my screen",
-        "likes list", "liked songs", "playlist", "from my "
+        "likes list", "liked songs", "playlist", "from my ",
+        "history", "based on", "recommend", "youtube", "video", "watch", "browse", "look at", "see my"
     };
 
     /** Returns true if the prompt should route to the cloud model in Hybrid mode. */
@@ -136,8 +142,15 @@ public class CloudClient {
             for (int i = 0; i < history.size(); i++) {
                 Turn t = history.get(i);
                 if (i > 0) body.append(',');
-                body.append("{\"role\":").append(jsonEscape(t.role))
-                    .append(",\"content\":").append(jsonEscape(t.content)).append('}');
+                if (t.imageBase64 != null && !t.imageBase64.isEmpty()) {
+                    body.append("{\"role\":").append(jsonEscape(t.role))
+                        .append(",\"content\":[{\"type\":\"text\",\"text\":").append(jsonEscape(t.content))
+                        .append("},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
+                        .append(t.imageBase64).append("\"}}]}");
+                } else {
+                    body.append("{\"role\":").append(jsonEscape(t.role))
+                        .append(",\"content\":").append(jsonEscape(t.content)).append('}');
+                }
             }
             body.append("]}");
 

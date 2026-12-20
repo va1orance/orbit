@@ -4,21 +4,27 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.hardware.HardwareBuffer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
+import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 100% native Orbit UI automation engine (replaces Tasker + AutoInput).
@@ -215,6 +221,48 @@ public class OrbitAutomationService extends AccessibilityService {
         return svc.performGlobalAction(code);
     }
 
+    /** Captures the live screen via AccessibilityService.takeScreenshot (API 30+, zero popups) as a compact JPEG base64 string. */
+    public static String captureScreenBase64() {
+        OrbitAutomationService svc = instance;
+        if (svc == null) return null;
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<String> ref = new AtomicReference<>(null);
+        try {
+            svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.getMainExecutor(), new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult res) {
+                    try {
+                        HardwareBuffer hb = res.getHardwareBuffer();
+                        Bitmap hw = Bitmap.wrapHardwareBuffer(hb, res.getColorSpace());
+                        hb.close();
+                        if (hw != null) {
+                            Bitmap sw = hw.copy(Bitmap.Config.ARGB_8888, false);
+                            hw.recycle();
+                            if (sw != null) {
+                                int targetW = 540;
+                                int targetH = Math.max(1, Math.round(sw.getHeight() * (targetW / (float) sw.getWidth())));
+                                Bitmap scaled = Bitmap.createScaledBitmap(sw, targetW, targetH, true);
+                                sw.recycle();
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 68, baos);
+                                scaled.recycle();
+                                ref.set(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP));
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                    latch.countDown();
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    latch.countDown();
+                }
+            });
+            latch.await(4, TimeUnit.SECONDS);
+        } catch (Throwable ignored) {}
+        return ref.get();
+    }
+
     public static String readScreen(int maxItems) {
         OrbitAutomationService svc = instance;
         if (svc == null) return "Orbit Automation Service is not enabled.";
@@ -224,7 +272,9 @@ public class OrbitAutomationService extends AccessibilityService {
         sb.append("App: ").append(str(root.getPackageName())).append("\n");
         Deque<AccessibilityNodeInfo> q = new ArrayDeque<>();
         q.add(root);
+        Set<String> seen = new HashSet<>();
         int count = 0;
+        Rect r = new Rect();
         while (!q.isEmpty() && count < maxItems) {
             AccessibilityNodeInfo n = q.poll();
             if (n == null) continue;
@@ -232,9 +282,16 @@ public class OrbitAutomationService extends AccessibilityService {
             String d = str(n.getContentDescription()).trim();
             String label = !t.isEmpty() ? t : d;
             if (!label.isEmpty()) {
-                sb.append(n.isClickable() ? "[btn] " : n.isEditable() ? "[input] " : "- ")
-                  .append(label.replace('\n', ' ')).append("\n");
-                count++;
+                String clean = label.replace('\n', ' ');
+                if (clean.length() > 90) clean = clean.substring(0, 90) + "…";
+                n.getBoundsInScreen(r);
+                String coord = (r.width() > 0 && r.height() > 0) ? (" (" + r.centerX() + "," + r.centerY() + ")") : "";
+                String key = clean + coord;
+                if (seen.add(key)) {
+                    sb.append(n.isEditable() ? "[input] " : n.isClickable() ? "[btn] " : "- ")
+                      .append(clean).append(coord).append("\n");
+                    count++;
+                }
             }
             for (int i = 0; i < n.getChildCount(); i++) {
                 AccessibilityNodeInfo c = n.getChild(i);

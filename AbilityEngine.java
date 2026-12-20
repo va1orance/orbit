@@ -69,6 +69,8 @@ public class AbilityEngine {
         public List<String> toolResults = new ArrayList<>();
         public boolean needsFollowUp = false;
         public String observation = "";
+        public String screenshotBase64 = null;
+        public String actionSig = "";
         public String error = "";
     }
 
@@ -170,17 +172,19 @@ public class AbilityEngine {
         md.append("- `web_search`: `{\"tool\":\"web_search\",\"query\":\"weather San Diego\"}`\n");
         md.append("- `calendar_event`: `{\"tool\":\"calendar_event\",\"title\":\"Study session\",\"description\":\"Library\"}`\n");
         md.append("- `ui_click`: `{\"tool\":\"ui_click\",\"text\":\"Play\"}` (or `\"id\":\"view_id\"` — taps any UI element natively)\n");
+        md.append("- `ui_tap`: `{\"tool\":\"ui_tap\",\"x\":720,\"y\":1450}` (taps exact screen coordinates `(x,y)` shown in `[Live Screen]`)\n");
         md.append("- `ui_type`: `{\"tool\":\"ui_type\",\"text\":\"hello\",\"target\":\"search\"}` (types into focused/matching input)\n");
         md.append("- `ui_swipe`: `{\"tool\":\"ui_swipe\",\"direction\":\"up|down|left|right\"}` (scrolls or swipes the screen)\n");
         md.append("- `ui_global`: `{\"tool\":\"ui_global\",\"action\":\"home|back|recents|notifications|quick_settings|lock_screen|screenshot\"}`\n");
         md.append("- `wait`: `{\"tool\":\"wait\",\"ms\":800}` (pauses briefly for an app/UI to load)\n");
         md.append("- `list_apps`: `{\"tool\":\"list_apps\",\"filter\":\"optional\"}` (lists installed apps on this phone)\n");
-        md.append("- `read_screen`: `{\"tool\":\"read_screen\"}` (reads visible buttons & text on screen)\n\n");
+        md.append("- `see_screen` / `read_screen`: `{\"tool\":\"see_screen\"}` (captures a LIVE SCREENSHOT + clickable UI tree with exact `(x,y)` coordinates)\n\n");
 
-        md.append("## Multi-Step Agent Execution (ReAct Loop — up to 6 steps)\n");
-        md.append("- You can emit MULTIPLE `[[TOOL]]...[[/TOOL]]` blocks in one reply to execute compound commands in sequence (e.g. turn on flashlight AND set a timer).\n");
-        md.append("- For multi-step UI tasks (e.g. open an app, inspect what is on screen, click a button, type text), emit your tool(s) and end your turn with `[[CONTINUE]]` (or call `read_screen`). Orbit will execute your step, capture the live screen UI tree, and feed `[Observation]` back to you for the next step.\n");
-        md.append("- Once the user's full goal is complete, omit `[[CONTINUE]]` and reply concisely with what you did.\n\n");
+        md.append("## Live Screen-Watching & Multi-Step Agent Execution (up to 8 steps)\n");
+        md.append("- Every time you end a turn with `[[CONTINUE]]` (or call `see_screen`/`read_screen`), Orbit captures BOTH a **live screenshot** of the phone AND the interactive UI element list with exact `(x,y)` coordinates, then feeds them back to you.\n");
+        md.append("- Look at the screenshot AND the `(x,y)` coordinates to decide your next tap (`ui_click` or `ui_tap(x,y)`), scroll (`ui_swipe`), or type (`ui_type`). NEVER repeat the exact same action twice if the screen didn't change.\n");
+        md.append("- App tips: For **YouTube**, open `YouTube`, check `You` (bottom right tab) → `History` to see watch history, or pick a matching video from Home/Search and tap it! For **Spotify**, always tap `Your Library` first before `Liked Songs` so you open the user's own Liked Songs.\n");
+        md.append("- Once the user's full goal is achieved (e.g. the video or song is playing), omit `[[CONTINUE]]` and reply concisely.\n\n");
 
         md.append("## Self-Extending Native Orbit Macros (Zero External Apps)\n");
         md.append("If the user asks for something not covered above, CREATE a reusable native macro:\n");
@@ -340,13 +344,14 @@ public class AbilityEngine {
                 res.toolArgs = o;
                 String tr = executeBuiltIn(ctx, tname, o);
                 res.toolResults.add(tr);
+                res.actionSig += tname + ":" + o.toString() + ";";
                 obs.append("- ").append(tname).append(": ").append(tr).append("\n");
-                if ("read_screen".equals(tname)) calledReadScreen = true;
-                if ("open_app".equals(tname) || "ui_click".equals(tname) || "ui_type".equals(tname)
-                    || "ui_swipe".equals(tname) || "ui_global".equals(tname)) {
+                if ("read_screen".equals(tname) || "see_screen".equals(tname)) calledReadScreen = true;
+                if ("open_app".equals(tname) || "ui_click".equals(tname) || "ui_tap".equals(tname)
+                    || "ui_type".equals(tname) || "ui_swipe".equals(tname) || "ui_global".equals(tname)) {
                     touchedUi = true;
                     if (i + 1 < toolBlocks.size()) {
-                        try { Thread.sleep(450); } catch (InterruptedException ignored) {}
+                        try { Thread.sleep(500); } catch (InterruptedException ignored) {}
                     }
                 }
             } catch (Exception ex) {
@@ -361,9 +366,14 @@ public class AbilityEngine {
         }
         if (calledReadScreen || wantsContinue) {
             res.needsFollowUp = true;
-            if (touchedUi && !calledReadScreen && OrbitAutomationService.isRunning()) {
-                try { Thread.sleep(1150); } catch (InterruptedException ignored) {}
-                obs.append("\n[Live Screen]\n").append(OrbitAutomationService.readScreen(50)).append("\n");
+            if (OrbitAutomationService.isRunning()) {
+                if (touchedUi) {
+                    try { Thread.sleep(1300); } catch (InterruptedException ignored) {}
+                }
+                if (!calledReadScreen) {
+                    obs.append("\n[Live Screen UI Tree (1440x3200)]\n").append(OrbitAutomationService.readScreen(55)).append("\n");
+                }
+                res.screenshotBase64 = OrbitAutomationService.captureScreenBase64();
             }
             res.observation = obs.toString().trim();
         }
@@ -540,6 +550,14 @@ public class AbilityEngine {
                     boolean ok = !id.isEmpty() ? OrbitAutomationService.clickMatch(id, true, 3000) : OrbitAutomationService.clickMatch(txt, false, 3000);
                     return ok ? ("Clicked " + (!txt.isEmpty() ? txt : id)) : ("Could not find UI element: " + (!txt.isEmpty() ? txt : id));
                 }
+                case "ui_tap": {
+                    if (!OrbitAutomationService.isRunning()) return "Enable Orbit Native Automation in Accessibility Settings";
+                    float x = (float) args.optDouble("x", -1);
+                    float y = (float) args.optDouble("y", -1);
+                    if (x < 0 || y < 0) return "Missing x,y coordinates";
+                    boolean ok = OrbitAutomationService.tapSync(x, y);
+                    return ok ? ("Tapped (" + Math.round(x) + "," + Math.round(y) + ")") : "Tap failed";
+                }
                 case "ui_type": {
                     if (!OrbitAutomationService.isRunning()) return "Enable Orbit Native Automation in Accessibility Settings";
                     String txt = args.optString("text", "");
@@ -581,8 +599,9 @@ public class AbilityEngine {
                     }
                     return cnt == 0 ? "No matching apps found" : ("Installed apps: " + sb);
                 }
+                case "see_screen":
                 case "read_screen": {
-                    return OrbitAutomationService.readScreen(50);
+                    return OrbitAutomationService.readScreen(55);
                 }
                 default:
                     return "Unknown built-in tool: " + tool;

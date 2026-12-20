@@ -573,7 +573,7 @@ public class Main extends Activity {
 
     void refreshChrome() {
         model.setText(path.isEmpty() ? "+  Import a GGUF model" : name + "   ▾");
-        routePill.setText(routeMode == 2 ? "CLOUD  ·  v1.6" : (hasCloud() && routeMode == 0 ? "HYBRID AGENT  ·  v1.6" : "ON-DEVICE AGENT  ·  v1.6"));
+        routePill.setText(routeMode == 2 ? "CLOUD  ·  v2.0" : (hasCloud() && routeMode == 0 ? "HYBRID VISION  ·  v2.0" : "ON-DEVICE AGENT  ·  v2.0"));
         status.setText(profile());
     }
 
@@ -972,7 +972,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v1.6")
+            .setTitle("Orbit Settings  ·  v2.0")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
@@ -1229,9 +1229,9 @@ public class Main extends Activity {
             reqTurns.addAll(turns);
             reqTurns.add(new CloudClient.Turn("user", q));
             worker.execute(() -> {
-                final int MAX_STEPS = 6;
+                final int MAX_STEPS = 8;
                 String finalDisp = "";
-                String finalErr = "";
+                String prevSig = "";
                 for (int step = 1; step <= MAX_STEPS && !stopped; step++) {
                     final int curStep = step;
                     StringBuilder cloudOut = new StringBuilder();
@@ -1252,7 +1252,6 @@ public class Main extends Activity {
                             if (follow) bottom();
                         });
                     });
-                    finalErr = err;
                     String reply = cloudOut.toString();
                     AbilityEngine.ParsedAction pa = !reply.isEmpty() ? AbilityEngine.parseAndSave(this, reply) : null;
                     String clean = !reply.isEmpty() ? AbilityEngine.stripBlocks(reply) : "";
@@ -1270,20 +1269,27 @@ public class Main extends Activity {
                     final AbilityEngine.ParsedAction paUi = pa;
                     final String dispUi = disp;
                     final String stUi = err.isEmpty() ? ((curStep > 1 ? ("Step " + curStep + " · ") : "") + speed()) : err;
+                    final boolean hasImg = (pa != null && pa.screenshotBase64 != null);
                     runOnUiThread(() -> {
-                        status.setText(cont ? ("Agent step " + (curStep + 1) + " · observing screen…") : stUi);
+                        status.setText(cont ? ("Step " + (curStep + 1) + " · " + (hasImg ? "watching screen…" : "observing…")) : stUi);
                         if (answerMeta != null) answerMeta.setText(stUi);
                         answer.setText(renderMarkdown(dispUi));
                         renderAbilityCard(paUi);
                         if (cont) {
-                            answer = assistantBubble("Cloud · Step " + (curStep + 1), "Observing screen & planning next step…");
+                            answer = assistantBubble("Cloud · Step " + (curStep + 1), hasImg ? "Watching live screen…" : "Observing screen…");
+                            Toast.makeText(this, "Orbit Step " + (curStep + 1) + (hasImg ? " · watching screen" : ""), Toast.LENGTH_SHORT).show();
                         }
                         bottom();
                     });
                     if (!cont) break;
-                    String obsMsg = "[Step " + step + " Observation]\n" + pa.observation
-                        + "\nContinue toward the user's goal, or omit [[CONTINUE]] when finished.";
-                    reqTurns.add(new CloudClient.Turn("user", obsMsg));
+                    String loopWarn = (!pa.actionSig.isEmpty() && pa.actionSig.equals(prevSig))
+                        ? "\n[WARNING] You just repeated the exact same action. Do NOT repeat it — look at the live screenshot/coordinates and choose a different button or finish."
+                        : "";
+                    prevSig = pa.actionSig;
+                    String obsMsg = "[Step " + step + " Observation" + (hasImg ? " + Live Screenshot Attached" : "") + "]\n"
+                        + pa.observation + loopWarn
+                        + "\nContinue toward the user's goal using ui_click/ui_tap/ui_swipe/ui_type, or omit [[CONTINUE]] when finished.";
+                    reqTurns.add(new CloudClient.Turn("user", obsMsg, pa.screenshotBase64));
                 }
                 final String speakText = finalDisp;
                 runOnUiThread(() -> {
