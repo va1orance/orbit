@@ -319,11 +319,6 @@ public class Main extends Activity {
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
-        WindowInsetsController wic = getWindow().getInsetsController();
-        if (wic != null) {
-            int lightFlags = isDark ? 0 : (WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-            wic.setSystemBarsAppearance(lightFlags, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-        }
         root = line(false);
         root.setBackgroundColor(cSurface);
         root.setOnApplyWindowInsetsListener((v, i) -> {
