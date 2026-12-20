@@ -26,7 +26,7 @@ public class Main extends Activity {
     native String runNative(String dir, String dataDir, String path, byte[] prompt,
                             int mode, int threads, int context, int limit,
                             int gpuLayers, boolean flashAttn, boolean kvQ8,
-                            boolean offloadKqv, boolean vkFp16, boolean test);
+                            boolean offloadKqv, boolean vkFp16, boolean specNgram, boolean test);
 
     static final ExecutorService worker = Executors.newSingleThreadExecutor();
 
@@ -52,7 +52,7 @@ public class Main extends Activity {
     String cloudUrl = "https://openrouter.ai/api/v1", cloudKey = "", cloudModel = "google/gemini-2.5-flash";
     List<CloudClient.Turn> turns = new ArrayList<>();
     AtomicBoolean cloudCancel = new AtomicBoolean(false);
-    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, speakReplies, xiaoaiBridge, listening, voiceTurn, activeCloud;
+    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, listening, voiceTurn, activeCloud;
     SpeechRecognizer recognizer;
     TextToSpeech tts;
     boolean ttsReady;
@@ -152,8 +152,14 @@ public class Main extends Activity {
         int pad = dp(sizeDp / 4);
         iv.setPadding(pad, pad, pad, pad);
         iv.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
-        iv.setOnClickListener(v -> action.run());
+        iv.setOnClickListener(v -> { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action.run(); });
         return iv;
+    }
+
+    void animateIn(View v) {
+        v.setAlpha(0f);
+        v.setTranslationY(dp(8));
+        v.animate().alpha(1f).translationY(0f).setDuration(190).start();
     }
 
     TextView chip(String label, int fill, int fg, int stroke, Runnable action) {
@@ -162,7 +168,7 @@ public class Main extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(15), dp(9), dp(15), dp(9));
         t.setMinHeight(dp(40));
-        t.setOnClickListener(v -> action.run());
+        t.setOnClickListener(v -> { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action.run(); });
         return t;
     }
 
@@ -174,7 +180,7 @@ public class Main extends Activity {
         c.addView(text(title, 14, cOnSurface, true));
         gap(c, 3);
         c.addView(text(subtitle, 12, cOnSurfaceVar, false));
-        c.setOnClickListener(v -> action.run());
+        c.setOnClickListener(v -> { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action.run(); });
         return c;
     }
 
@@ -295,8 +301,8 @@ public class Main extends Activity {
         kvQ8 = prefs.getBoolean("kvq8", false);
         offloadKqv = prefs.getBoolean("kqv", true);
         vkFp16 = prefs.getBoolean("vkfp16", false);
+        specNgram = prefs.getBoolean("spec_ngram", false);
         speakReplies = prefs.getBoolean("tts", true);
-        xiaoaiBridge = prefs.getBoolean("xiaoai_bridge", false);
         tts = new TextToSpeech(this, st -> {
             ttsReady = (st == TextToSpeech.SUCCESS);
             if (ttsReady) tts.setLanguage(Locale.getDefault());
@@ -311,6 +317,13 @@ public class Main extends Activity {
         }
 
         getWindow().setDecorFitsSystemWindows(false);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        WindowInsetsController wic = getWindow().getInsetsController();
+        if (wic != null) {
+            int lightFlags = isDark ? 0 : (WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            wic.setSystemBarsAppearance(lightFlags, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        }
         root = line(false);
         root.setBackgroundColor(cSurface);
         root.setOnApplyWindowInsetsListener((v, i) -> {
@@ -553,7 +566,7 @@ public class Main extends Activity {
         gap(hero, 8);
         hero.addView(text((path.isEmpty() && !hasCloud())
             ? "Import a local GGUF model or connect OpenRouter in Tune to start."
-            : "Control music, timers, maps, apps, and teach Orbit new Tasker + AutoInput abilities via AGENT.md.", 14, cOnSurfaceVar, false));
+            : "Control music, timers, maps, apps, and teach Orbit new native phone macros via AGENT.md — zero extra apps.", 14, cOnSurfaceVar, false));
         chat.addView(hero, -1, -2);
         gap(chat, 18);
 
@@ -580,8 +593,8 @@ public class Main extends Activity {
             gap(chat, 10);
 
             LinearLayout g2 = line(true);
-            fill(g2, actionCard("Create ability", "Synthesize Tasker + AutoInput", () -> {
-                input.setText("Create a Tasker/AutoInput ability to ");
+            fill(g2, actionCard("Create ability", "Native UI macros (no Tasker)", () -> {
+                input.setText("Create a native ability to ");
                 input.setSelection(input.length());
                 input.requestFocus();
             }));
@@ -820,15 +833,15 @@ public class Main extends Activity {
         think.setChecked(thinking);
         l.addView(think);
 
+        CheckBox spec = new CheckBox(this);
+        spec.setText("N-gram speculative decoding (zero-RAM speedup)");
+        spec.setChecked(specNgram);
+        l.addView(spec);
+
         CheckBox spk = new CheckBox(this);
         spk.setText("Speak replies aloud on voice prompts (TTS)");
         spk.setChecked(speakReplies);
         l.addView(spk);
-
-        CheckBox xbridge = new CheckBox(this);
-        xbridge.setText("DSP wake bridge (XiaoAI → Orbit)");
-        xbridge.setChecked(xiaoaiBridge);
-        l.addView(xbridge);
 
         gap(l, 10);
         LinearLayout toolsRow = line(true);
@@ -842,7 +855,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v1.1")
+            .setTitle("Orbit Settings  ·  v1.2")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
@@ -861,8 +874,8 @@ public class Main extends Activity {
                 offloadKqv = kqv.isChecked();
                 vkFp16 = vfp16.isChecked();
                 thinking = think.isChecked();
+                specNgram = spec.isChecked();
                 speakReplies = spk.isChecked();
-                xiaoaiBridge = xbridge.isChecked();
                 crashedMode = "";
                 prefs.edit()
                     .putInt("route", routeMode)
@@ -879,8 +892,8 @@ public class Main extends Activity {
                     .putBoolean("kqv", offloadKqv)
                     .putBoolean("vkfp16", vkFp16)
                     .putBoolean("think", thinking)
+                    .putBoolean("spec_ngram", specNgram)
                     .putBoolean("tts", speakReplies)
-                    .putBoolean("xiaoai_bridge", xiaoaiBridge)
                     .apply();
                 refreshChrome();
                 if (turns.isEmpty()) reset();
@@ -951,10 +964,18 @@ public class Main extends Activity {
         List<AbilityEngine.Ability> list = AbilityEngine.loadAll(this);
         LinearLayout l = line(false);
         l.setPadding(dp(20), dp(12), dp(20), dp(12));
-        l.addView(text("Built-in tools: play_music, media_control, set_volume, set_timer, set_alarm, navigate, open_app, flashlight, send_sms, call, web_search, calendar_event.", 12, cOnSurfaceVar, false));
+        boolean autoOn = OrbitAutomationService.isRunning();
+        l.addView(text("Native Automation Engine: " + (autoOn ? "ACTIVE ✓ (zero external apps)" : "DISABLED — enable in Accessibility"), 13, autoOn ? cPrimary : cOnError, true));
+        if (!autoOn) {
+            gap(l, 6);
+            l.addView(chip("Open Accessibility Settings", cPrimaryContainer, cOnPrimaryContainer, 0, () ->
+                startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        }
+        gap(l, 8);
+        l.addView(text("16 built-in tools: play_music, media_control, set_volume, set_timer, set_alarm, navigate, open_app, flashlight, send_sms, call, web_search, calendar_event, ui_click, ui_type, ui_global, read_screen.", 12, cOnSurfaceVar, false));
         gap(l, 12);
         if (list.isEmpty()) {
-            l.addView(text("No custom Tasker/AutoInput abilities yet.\nAsk Orbit to create one — it reads AGENT.md and builds a reusable Tasker task automatically.", 14, cOnSurface, false));
+            l.addView(text("No custom native macros yet.\nAsk Orbit to create one — it reads AGENT.md and runs it directly with zero external apps.", 14, cOnSurface, false));
         } else {
             for (AbilityEngine.Ability a : list) {
                 LinearLayout card = line(false);
@@ -964,11 +985,7 @@ public class Main extends Activity {
                 if (!a.description.isEmpty()) card.addView(text(a.description, 13, cOnSurfaceVar, false));
                 gap(card, 8);
                 LinearLayout acts = line(true);
-                acts.addView(chip("Run", cPrimaryContainer, cOnPrimaryContainer, 0, () -> note(AbilityEngine.execute(this, a, "", ""))));
-                if ("tasker_xml".equals(a.kind)) {
-                    gap(acts, 6);
-                    acts.addView(chip("Import Tasker", cCard, cOnSurface, cOutline, () -> note(AbilityEngine.importToTasker(this, a))));
-                }
+                acts.addView(chip("Run ▶", cPrimaryContainer, cOnPrimaryContainer, 0, () -> note(AbilityEngine.execute(this, a, "", ""))));
                 gap(acts, 6);
                 acts.addView(chip("Delete", cErrorBg, cOnError, 0, () -> {
                     AbilityEngine.remove(this, a.name);
@@ -1007,14 +1024,11 @@ public class Main extends Activity {
             if (!a.description.isEmpty()) card.addView(text(a.description, 13, cOnSurfaceVar, false));
             gap(card, 8);
             LinearLayout row = line(true);
-            if ("tasker_xml".equals(a.kind)) {
-                row.addView(chip("Import to Tasker", cPrimary, cOnPrimary, 0, () -> note(AbilityEngine.importToTasker(this, a))));
-                gap(row, 8);
-            }
-            row.addView(chip("Run now ▶", cCard, cOnSurface, cOutline, () -> note(AbilityEngine.execute(this, a, "", ""))));
+            row.addView(chip("Run native macro ▶", cPrimary, cOnPrimary, 0, () -> note(AbilityEngine.execute(this, a, "", ""))));
             card.addView(row);
             gap(chat, 8);
             chat.addView(card, -1, -2);
+            animateIn(card);
         }
         if (pa.runName != null && !pa.runName.isEmpty()) {
             AbilityEngine.Ability target = AbilityEngine.find(this, pa.runName);
@@ -1144,7 +1158,7 @@ public class Main extends Activity {
                 path,
                 prefix.getBytes(UTF_8),
                 mode, threads, window, test ? 64 : limit,
-                gpuLayers, flashAttn, kvQ8, offloadKqv, vkFp16,
+                gpuLayers, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram,
                 test
             );
             prefs.edit().putBoolean("running", false).commit();

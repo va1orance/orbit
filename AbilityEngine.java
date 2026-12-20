@@ -165,17 +165,21 @@ public class AbilityEngine {
         md.append("- `send_sms`: `{\"tool\":\"send_sms\",\"to\":\"5551234567\",\"body\":\"On my way\"}`\n");
         md.append("- `call`: `{\"tool\":\"call\",\"number\":\"5551234567\"}`\n");
         md.append("- `web_search`: `{\"tool\":\"web_search\",\"query\":\"weather San Diego\"}`\n");
-        md.append("- `calendar_event`: `{\"tool\":\"calendar_event\",\"title\":\"Study session\",\"description\":\"Library\"}`\n\n");
+        md.append("- `calendar_event`: `{\"tool\":\"calendar_event\",\"title\":\"Study session\",\"description\":\"Library\"}`\n");
+        md.append("- `ui_click`: `{\"tool\":\"ui_click\",\"text\":\"Play\"}` (or `\"id\":\"view_id\"` — taps any UI element natively)\n");
+        md.append("- `ui_type`: `{\"tool\":\"ui_type\",\"text\":\"hello\",\"target\":\"search\"}` (types into focused/matching input)\n");
+        md.append("- `ui_global`: `{\"tool\":\"ui_global\",\"action\":\"home|back|recents|notifications|quick_settings|lock_screen|screenshot\"}`\n");
+        md.append("- `read_screen`: `{\"tool\":\"read_screen\"}` (reads visible buttons & text on screen)\n\n");
 
-        md.append("## Self-Extending Tasker & AutoInput Abilities\n");
-        md.append("If the user asks for something not covered above, CREATE a reusable ability:\n");
+        md.append("## Self-Extending Native Orbit Macros (Zero External Apps)\n");
+        md.append("If the user asks for something not covered above, CREATE a reusable native macro:\n");
         md.append("```json\n[[CREATE_ABILITY]]\n");
-        md.append("{\"name\":\"short_id\",\"description\":\"what it does\",\"kind\":\"tasker_xml\",\"task_name\":\"Orbit_Short_Id\",\"steps\":[");
-        md.append("{\"type\":\"launch_app\",\"pkg\":\"com.spotify.music\"},{\"type\":\"wait\",\"ms\":1500},");
-        md.append("{\"type\":\"autoinput_click\",\"text\":\"Liked Songs\"}]}\n[[/CREATE_ABILITY]]\n```\n");
-        md.append("Supported `tasker_xml` step types: `launch_app` (`pkg`), `wait` (`ms`), `autoinput_click` (`text` or `id`), `autoinput_write` (`text`), `autoinput_global` (`action`: Back/Home/Recents), `url` (`uri`), `flash` (`text`), `say` (`text`).\n");
+        md.append("{\"name\":\"short_id\",\"description\":\"what it does\",\"kind\":\"macro\",\"steps\":[");
+        md.append("{\"type\":\"launch_app\",\"app\":\"Spotify\"},{\"type\":\"wait_for_text\",\"text\":\"Liked Songs\"},");
+        md.append("{\"type\":\"click_text\",\"text\":\"Liked Songs\"}]}\n[[/CREATE_ABILITY]]\n```\n");
+        md.append("Supported native `macro` step types (use `{{par1}}` / `{{par2}}` for parameters): `launch_app` (`app` or `pkg`), `wait` (`ms`), `wait_for_text` (`text`, `timeout_ms`), `click_text` (`text`), `click_id` (`id`), `type_text` (`text`, optional `target`), `tap` (`x`,`y`), `swipe` (`x1`,`y1`,`x2`,`y2`,`ms`), `global` (`action`: home/back/recents/notifications/quick_settings/lock_screen/screenshot), `url` (`url`), `toast` (`text`).\n");
         md.append("Or use `kind: \"intent\"` (`action`, `uri`, `pkg`) for direct Android intents.\n");
-        md.append("To run a saved custom ability: `[[RUN_ABILITY]]{\"name\":\"<name>\",\"par1\":\"opt\"}[[/RUN_ABILITY]]`.\n\n");
+        md.append("To run a saved ability: `[[RUN_ABILITY]]{\"name\":\"<name>\",\"par1\":\"opt\"}[[/RUN_ABILITY]]`.\n\n");
 
         List<Ability> saved = loadAll(ctx);
         md.append("## Saved Custom Abilities (").append(saved.size()).append(")\n");
@@ -220,7 +224,8 @@ public class AbilityEngine {
           .append("Built-in tools via [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]]: ")
           .append("play_music(query), media_control(cmd:play|pause|toggle|next|previous), set_volume(level|cmd), ")
           .append("set_timer(seconds,label), set_alarm(hour,minute,label), navigate(destination), open_app(app), ")
-          .append("flashlight(state:on|off|toggle), send_sms(to,body), call(number), web_search(query), calendar_event(title,description).\n");
+          .append("flashlight(state:on|off|toggle), send_sms(to,body), call(number), web_search(query), calendar_event(title,description), ")
+          .append("ui_click(text|id), ui_type(text,target), ui_global(action), read_screen().\n");
         List<Ability> list = loadAll(ctx);
         if (!list.isEmpty()) {
             sb.append("Saved abilities ([[RUN_ABILITY]]{\"name\":\"...\"}[[/RUN_ABILITY]]): ");
@@ -277,9 +282,8 @@ public class AbilityEngine {
             try {
                 Ability a = Ability.fromJson(new JSONObject(createJson));
                 if (a.name.isEmpty()) a.name = "ability_" + (System.currentTimeMillis() % 10000);
-                if (a.taskName.isEmpty()) a.taskName = "Orbit_" + a.name;
-                if ("tasker_xml".equals(a.kind)) {
-                    a.xmlPath = writeTaskerXml(ctx, a);
+                if (a.kind.isEmpty() || "tasker_xml".equals(a.kind) || "tasker_task".equals(a.kind)) {
+                    a.kind = a.steps.length() > 0 ? "macro" : "intent";
                 }
                 upsert(ctx, a);
                 res.created = a;
@@ -377,27 +381,7 @@ public class AbilityEngine {
                     return "Navigating to " + dest;
                 }
                 case "open_app": {
-                    String q = args.optString("app", args.optString("pkg", "")).trim();
-                    if (q.isEmpty()) return "Missing app name";
-                    PackageManager pm = ctx.getPackageManager();
-                    Intent direct = pm.getLaunchIntentForPackage(q);
-                    if (direct != null) {
-                        direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        ctx.startActivity(direct);
-                        return "Opened " + q;
-                    }
-                    String low = q.toLowerCase(Locale.US);
-                    for (Map.Entry<String, String> e : installedApps(ctx).entrySet()) {
-                        if (e.getKey().toLowerCase(Locale.US).contains(low) || e.getValue().toLowerCase(Locale.US).contains(low)) {
-                            Intent li = pm.getLaunchIntentForPackage(e.getValue());
-                            if (li != null) {
-                                li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                ctx.startActivity(li);
-                                return "Opened " + e.getKey();
-                            }
-                        }
-                    }
-                    return "App not found: " + q;
+                    return openApp(ctx, args.optString("app", args.optString("pkg", "")).trim());
                 }
                 case "flashlight": {
                     CameraManager cm = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
@@ -441,12 +425,57 @@ public class AbilityEngine {
                     ctx.startActivity(i);
                     return "Opened calendar event";
                 }
+                case "ui_click": {
+                    if (!OrbitAutomationService.isRunning()) return "Enable Orbit Native Automation in Accessibility Settings";
+                    String id = args.optString("id", "").trim();
+                    String txt = args.optString("text", "").trim();
+                    boolean ok = !id.isEmpty() ? OrbitAutomationService.clickMatch(id, true, 3000) : OrbitAutomationService.clickMatch(txt, false, 3000);
+                    return ok ? ("Clicked " + (!txt.isEmpty() ? txt : id)) : ("Could not find UI element: " + (!txt.isEmpty() ? txt : id));
+                }
+                case "ui_type": {
+                    if (!OrbitAutomationService.isRunning()) return "Enable Orbit Native Automation in Accessibility Settings";
+                    String txt = args.optString("text", "");
+                    String target = args.optString("target", "");
+                    boolean ok = OrbitAutomationService.typeText(txt, target, 3000);
+                    return ok ? "Typed text" : "No editable input found";
+                }
+                case "ui_global": {
+                    if (!OrbitAutomationService.isRunning()) return "Enable Orbit Native Automation in Accessibility Settings";
+                    String act = args.optString("action", "home");
+                    return OrbitAutomationService.performGlobal(act) ? ("Ran global: " + act) : ("Unknown global action: " + act);
+                }
+                case "read_screen": {
+                    return OrbitAutomationService.readScreen(35);
+                }
                 default:
                     return "Unknown built-in tool: " + tool;
             }
         } catch (Exception ex) {
             return "Tool error (" + tool + "): " + ex.getMessage();
         }
+    }
+
+    public static String openApp(Context ctx, String q) {
+        if (q == null || q.isEmpty()) return "Missing app name";
+        PackageManager pm = ctx.getPackageManager();
+        Intent direct = pm.getLaunchIntentForPackage(q);
+        if (direct != null) {
+            direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(direct);
+            return "Opened " + q;
+        }
+        String low = q.toLowerCase(Locale.US);
+        for (Map.Entry<String, String> e : installedApps(ctx).entrySet()) {
+            if (e.getKey().toLowerCase(Locale.US).contains(low) || e.getValue().toLowerCase(Locale.US).contains(low)) {
+                Intent li = pm.getLaunchIntentForPackage(e.getValue());
+                if (li != null) {
+                    li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(li);
+                    return "Opened " + e.getKey();
+                }
+            }
+        }
+        return "App not found: " + q;
     }
 
     private static String dispatchMediaKey(Context ctx, int keyCode, String okMsg) {
@@ -619,21 +648,14 @@ public class AbilityEngine {
                 ctx.startActivity(i);
                 return "Ran " + a.name;
             }
-            Intent ti = new Intent("net.dinglisch.android.tasker.ACTION_TASK");
-            ti.putExtra("version_number", "1.0");
-            ti.putExtra("task_name", a.taskName.isEmpty() ? a.name : a.taskName);
-            ArrayList<String> varNames = new ArrayList<>();
-            ArrayList<String> varVals = new ArrayList<>();
-            if (par1 != null && !par1.isEmpty()) { varNames.add("%par1"); varVals.add(par1); }
-            if (par2 != null && !par2.isEmpty()) { varNames.add("%par2"); varVals.add(par2); }
-            if (!varNames.isEmpty()) {
-                Bundle b = new Bundle();
-                b.putStringArrayList("varNames", varNames);
-                b.putStringArrayList("varValues", varVals);
-                ti.putExtra("varBundle", b);
+            if (a.steps != null && a.steps.length() > 0) {
+                if (!OrbitAutomationService.isRunning()) {
+                    return "Enable Orbit Native Automation in Accessibility Settings";
+                }
+                OrbitAutomationService.runMacroAsync(ctx, a.steps, par1, par2, null);
+                return "Running native macro: " + a.name + " (" + a.steps.length() + " steps)";
             }
-            ctx.sendBroadcast(ti);
-            return "Triggered Tasker task: " + (a.taskName.isEmpty() ? a.name : a.taskName);
+            return "Ability has no steps or intent";
         } catch (Exception ex) {
             return "Ability failed: " + ex.getMessage();
         }

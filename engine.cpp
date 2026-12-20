@@ -193,7 +193,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_local_orbit_Main_runNative(
     jstring root, jstring dataDir, jstring file, jbyteArray prompt,
     jint mode, jint threads, jint window, jint limit,
     jint gpuLayers, jboolean flashAttn, jboolean kvQ8, jboolean offloadKqv, jboolean vkFp16,
-    jboolean bench) {
+    jboolean specNgram, jboolean bench) {
 
     cancel = false;
     auto result = [&](const string &s) {
@@ -239,6 +239,10 @@ extern "C" JNIEXPORT jstring JNICALL Java_local_orbit_Main_runNative(
                 } else {
                     unsetenv("GGML_VK_DISABLE_F16");
                 }
+            }
+            if (mode == 2) {
+                // Adreno 750: disable buggy Q2_0 DP4A kernel (fixes corrupted output on Ternary-Bonsai-2/2.5 while keeping ~38+ tok/s).
+                setenv("GGML_OPENCL_Q2_0_DENSE_DP4A", "0", 1);
             }
             if (mode == 3) {
                 setenv("ADSP_LIBRARY_PATH", dir.c_str(), 1);
@@ -366,27 +370,116 @@ extern "C" JNIEXPORT jstring JNICALL Java_local_orbit_Main_runNative(
     g_stage = "decode";
     auto start = clock_t_::now();
     string status;
-    for (int i = 0; i < limit && !cancel && pos < window; i++) {
-        auto t = llama_sampler_sample(sm, ctx, -1);
-        if (llama_vocab_is_eog(v, t)) break;
+    auto emit_tok = [&](llama_token tok, int gen_idx) -> bool {
         char b[4096];
-        int n = llama_token_to_piece(v, t, b, sizeof b, 0, false);
-        if (n < 0) { status = "Token too large"; break; }
+        int n = llama_token_to_piece(v, tok, b, sizeof b, 0, false);
+        if (n < 0) { status = "Token too large"; return false; }
         auto a = e->NewByteArray(n);
         e->SetByteArrayRegion(a, 0, n, (jbyte *)b);
         float dt = chrono::duration<float>(clock_t_::now() - start).count();
-        e->CallVoidMethod(self, cb, a, i + 1, i / max(dt, 0.00001f), pp_rate);
+        e->CallVoidMethod(self, cb, a, gen_idx, max(0, gen_idx - 1) / max(dt, 0.00001f), pp_rate);
         e->DeleteLocalRef(a);
-        if (e->ExceptionCheck()) break;
-        if (llama_decode(ctx, llama_batch_get_one(&t, 1))) {
-            log_line("[ORBIT] decode llama_decode failed at token " + to_string(i + 1));
-            cached.clear();
-            status = "Decode failed. Check Log or try CPU.";
+        return !e->ExceptionCheck();
+    };
+
+    auto find_ngram = [&](int max_draft) -> vector<llama_token> {
+        vector<llama_token> out;
+        const int ng = 3;
+        int n = (int)cached.size();
+        if (n < ng + 2 || max_draft <= 0) return out;
+        for (int i = n - ng - 1; i >= 0; --i) {
+            bool match = true;
+            for (int k = 0; k < ng; ++k) {
+                if (cached[i + k] != cached[n - ng + k]) { match = false; break; }
+            }
+            if (match) {
+                for (int k = 0; k < max_draft && i + ng + k < n; ++k) out.push_back(cached[i + ng + k]);
+                return out;
+            }
+        }
+        return out;
+    };
+
+    llama_batch sbatch = llama_batch_init(16, 0, 1);
+    int generated = 0, spec_acc = 0;
+    llama_token cur = llama_sampler_sample(sm, ctx, -1);
+
+    while (generated < limit && !cancel && pos < window) {
+        if (llama_vocab_is_eog(v, cur)) break;
+        generated++;
+        if (!emit_tok(cur, generated)) break;
+        cached.push_back(cur);
+        if (generated >= limit) {
+            // Keep KV cache synced with the last emitted token
+            if (llama_decode(ctx, llama_batch_get_one(&cur, 1)) == 0) pos++;
             break;
         }
-        cached.push_back(t);
-        pos++;
+
+        vector<llama_token> draft;
+        if (specNgram) {
+            int room = min(5, min(limit - generated, window - pos - 1));
+            draft = find_ngram(room);
+        }
+
+        if (draft.empty()) {
+            if (llama_decode(ctx, llama_batch_get_one(&cur, 1))) {
+                log_line("[ORBIT] decode llama_decode failed at token " + to_string(generated));
+                cached.clear();
+                status = "Decode failed. Check Log or try CPU.";
+                break;
+            }
+            pos++;
+            cur = llama_sampler_sample(sm, ctx, -1);
+        } else {
+            sbatch.n_tokens = 0;
+            auto push_tok = [&](llama_token tk, int p) {
+                int idx = sbatch.n_tokens++;
+                sbatch.token[idx] = tk;
+                sbatch.pos[idx] = p;
+                sbatch.n_seq_id[idx] = 1;
+                sbatch.seq_id[idx][0] = 0;
+                sbatch.logits[idx] = 1;
+            };
+            push_tok(cur, pos++);
+            for (llama_token dt : draft) push_tok(dt, pos++);
+
+            if (llama_decode(ctx, sbatch)) {
+                log_line("[ORBIT] spec decode failed at token " + to_string(generated));
+                cached.clear();
+                status = "Decode failed. Check Log or try CPU.";
+                break;
+            }
+
+            int acc = 0;
+            llama_token next_tok = llama_sampler_sample(sm, ctx, 0);
+            bool hit_eog = false;
+            for (size_t d = 0; d < draft.size(); ++d) {
+                if (next_tok == draft[d]) {
+                    acc++;
+                    spec_acc++;
+                    if (llama_vocab_is_eog(v, next_tok)) { hit_eog = true; break; }
+                    generated++;
+                    if (!emit_tok(next_tok, generated)) { hit_eog = true; break; }
+                    cached.push_back(next_tok);
+                    if (generated >= limit) { hit_eog = true; break; }
+                    next_tok = llama_sampler_sample(sm, ctx, (int)d + 1);
+                } else {
+                    break;
+                }
+            }
+            if (acc < (int)draft.size()) {
+                int keep_pos = pos - ((int)draft.size() - acc);
+                llama_memory_seq_rm(mem, 0, keep_pos, -1);
+                pos = keep_pos;
+            }
+            if (hit_eog) break;
+            cur = next_tok;
+        }
     }
+    if (spec_acc > 0) {
+        log_line("[ORBIT] n-gram speculation accepted " + to_string(spec_acc) + " / " + to_string(generated) + " tokens");
+    }
+    llama_batch_free(sbatch);
     llama_sampler_free(sm);
     if (cancel) return result("Stopped");
     return result(pos == window ? "Context full" : status);
