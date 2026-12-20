@@ -961,7 +961,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v1.4")
+            .setTitle("Orbit Settings  ·  v1.5")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
@@ -1114,12 +1114,22 @@ public class Main extends Activity {
 
     void renderAbilityCard(AbilityEngine.ParsedAction pa) {
         if (pa == null) return;
-        if (pa.toolResult != null && !pa.toolResult.isEmpty()) {
+        if (pa.toolResults != null && !pa.toolResults.isEmpty()) {
+            for (String tr : pa.toolResults) {
+                TextView badge = text("⚡ " + tr, 13, cOnPrimaryContainer, true);
+                badge.setBackground(shape(cSecondaryContainer, cOutline, 14, false));
+                badge.setPadding(dp(12), dp(8), dp(12), dp(8));
+                gap(chat, 6);
+                chat.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+                animateIn(badge);
+            }
+        } else if (pa.toolResult != null && !pa.toolResult.isEmpty()) {
             TextView badge = text("⚡ " + pa.toolResult, 13, cOnPrimaryContainer, true);
             badge.setBackground(shape(cSecondaryContainer, cOutline, 14, false));
             badge.setPadding(dp(12), dp(8), dp(12), dp(8));
             gap(chat, 6);
             chat.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+            animateIn(badge);
         }
         if (pa.created != null) {
             AbilityEngine.Ability a = pa.created;
@@ -1207,43 +1217,69 @@ public class Main extends Activity {
             reqTurns.add(new CloudClient.Turn("system", AbilityEngine.systemPrompt(this, false)));
             reqTurns.addAll(turns);
             reqTurns.add(new CloudClient.Turn("user", q));
-            StringBuilder cloudOut = new StringBuilder();
             worker.execute(() -> {
-                String err = CloudClient.streamChat(cloudUrl, cloudKey, cloudModel, reqTurns, limit, cloudCancel, (piece, count, r) -> {
-                    cloudOut.append(piece);
-                    tokens = count;
-                    rate = r;
-                    long now = SystemClock.elapsedRealtime();
-                    if (now - last < 60) return;
-                    last = now;
-                    String partial = cloudOut.toString(), stats = speed();
-                    runOnUiThread(() -> {
-                        boolean follow = !scroll.canScrollVertically(1);
-                        answer.setText(partial);
-                        if (answerMeta != null) answerMeta.setText(stats);
-                        status.setText(stats);
-                        if (follow) bottom();
+                final int MAX_STEPS = 6;
+                String finalDisp = "";
+                String finalErr = "";
+                for (int step = 1; step <= MAX_STEPS && !stopped; step++) {
+                    final int curStep = step;
+                    StringBuilder cloudOut = new StringBuilder();
+                    tokens = 0; rate = 0;
+                    String err = CloudClient.streamChat(cloudUrl, cloudKey, cloudModel, reqTurns, limit, cloudCancel, (piece, count, r) -> {
+                        cloudOut.append(piece);
+                        tokens = count;
+                        rate = r;
+                        long now = SystemClock.elapsedRealtime();
+                        if (now - last < 60) return;
+                        last = now;
+                        String partial = cloudOut.toString(), stats = (curStep > 1 ? ("Step " + curStep + " · ") : "") + speed();
+                        runOnUiThread(() -> {
+                            boolean follow = !scroll.canScrollVertically(1);
+                            answer.setText(partial);
+                            if (answerMeta != null) answerMeta.setText(stats);
+                            status.setText(stats);
+                            if (follow) bottom();
+                        });
                     });
-                });
-                String reply = cloudOut.toString();
-                AbilityEngine.ParsedAction pa = !reply.isEmpty() ? AbilityEngine.parseAndSave(this, reply) : null;
-                String clean = !reply.isEmpty() ? AbilityEngine.stripBlocks(reply) : "";
+                    finalErr = err;
+                    String reply = cloudOut.toString();
+                    AbilityEngine.ParsedAction pa = !reply.isEmpty() ? AbilityEngine.parseAndSave(this, reply) : null;
+                    String clean = !reply.isEmpty() ? AbilityEngine.stripBlocks(reply) : "";
+                    String disp = clean.isEmpty() ? (reply.isEmpty() ? (err.isEmpty() ? "Done" : err) : reply) : clean;
+                    finalDisp = disp;
+                    boolean cont = (pa != null && pa.needsFollowUp && !stopped && step < MAX_STEPS);
+
+                    if (!reply.isEmpty()) {
+                        reqTurns.add(new CloudClient.Turn("assistant", reply));
+                        if (step == 1) turns.add(new CloudClient.Turn("user", q));
+                        turns.add(new CloudClient.Turn("assistant", reply));
+                        history += (step == 1 ? ("<|im_start|>user\n" + q + "<|im_end|>\n") : "")
+                            + "<|im_start|>assistant\n<think>\n\n</think>\n\n" + reply + "<|im_end|>\n";
+                    }
+                    final AbilityEngine.ParsedAction paUi = pa;
+                    final String dispUi = disp;
+                    final String stUi = err.isEmpty() ? ((curStep > 1 ? ("Step " + curStep + " · ") : "") + speed()) : err;
+                    runOnUiThread(() -> {
+                        status.setText(cont ? ("Agent step " + (curStep + 1) + " · observing screen…") : stUi);
+                        if (answerMeta != null) answerMeta.setText(stUi);
+                        answer.setText(renderMarkdown(dispUi));
+                        renderAbilityCard(paUi);
+                        if (cont) {
+                            answer = assistantBubble("Cloud · Step " + (curStep + 1), "Observing screen & planning next step…");
+                        }
+                        bottom();
+                    });
+                    if (!cont) break;
+                    String obsMsg = "[Step " + step + " Observation]\n" + pa.observation
+                        + "\nContinue toward the user's goal, or omit [[CONTINUE]] when finished.";
+                    reqTurns.add(new CloudClient.Turn("user", obsMsg));
+                }
+                final String speakText = finalDisp;
                 runOnUiThread(() -> {
                     lock(false);
-                    String st = err.isEmpty() ? speed() : err;
-                    status.setText(st);
-                    if (answerMeta != null) answerMeta.setText(st);
-                    String disp = clean.isEmpty() ? (reply.isEmpty() ? (err.isEmpty() ? "Done" : err) : reply) : clean;
-                    answer.setText(renderMarkdown(disp));
-                    if (!reply.isEmpty()) {
-                        turns.add(new CloudClient.Turn("user", q));
-                        turns.add(new CloudClient.Turn("assistant", reply));
-                        history += "<|im_start|>user\n" + q + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" + reply + "<|im_end|>\n";
-                        renderAbilityCard(pa);
-                        if (shouldSpeak && ttsReady && tts != null) {
-                            String spoken = cleanForSpeech(disp);
-                            if (!spoken.isEmpty()) tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
-                        }
+                    if (shouldSpeak && ttsReady && tts != null && !speakText.isEmpty()) {
+                        String spoken = cleanForSpeech(speakText);
+                        if (!spoken.isEmpty()) tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
                     }
                     bottom();
                 });
@@ -1254,35 +1290,69 @@ public class Main extends Activity {
         String sysHdr = (!test && history.isEmpty())
             ? ("<|im_start|>system\n" + AbilityEngine.systemPrompt(this, true) + "<|im_end|>\n")
             : "";
-        String prompt = (test ? "" : (sysHdr + history)) + "<|im_start|>user\n" + q + "<|im_end|>\n<|im_start|>assistant\n";
-        String prefix = prompt + ((thinking && !test) ? "<think>\n" : "<think>\n\n</think>\n\n");
         worker.execute(() -> {
-            prefs.edit().putBoolean("running", true).commit();
-            String err = runNative(
-                getApplicationInfo().nativeLibraryDir,
-                logFile().getParentFile().getAbsolutePath(),
-                path,
-                prefix.getBytes(UTF_8),
-                mode, threads, window, test ? 64 : limit,
-                gpuLayers, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram,
-                test
-            );
-            prefs.edit().putBoolean("running", false).commit();
-            String reply = new String(output.toByteArray(), UTF_8);
-            AbilityEngine.ParsedAction pa = (!test && !reply.isEmpty()) ? AbilityEngine.parseAndSave(this, reply) : null;
-            String clean = (!test && !reply.isEmpty()) ? AbilityEngine.stripBlocks(reply) : reply;
+            final int MAX_STEPS = test ? 1 : 6;
+            String localHist = test ? "" : (sysHdr + history);
+            String curUser = q;
+            String finalDisp = "";
+            for (int step = 1; step <= MAX_STEPS && !stopped; step++) {
+                final int curStep = step;
+                output.reset();
+                tokens = 0; rate = 0; ppRate = 0;
+                String prompt = localHist + "<|im_start|>user\n" + curUser + "<|im_end|>\n<|im_start|>assistant\n";
+                String prefix = prompt + ((thinking && !test) ? "<think>\n" : "<think>\n\n</think>\n\n");
+                prefs.edit().putBoolean("running", true).commit();
+                String err = runNative(
+                    getApplicationInfo().nativeLibraryDir,
+                    logFile().getParentFile().getAbsolutePath(),
+                    path,
+                    prefix.getBytes(UTF_8),
+                    mode, threads, window, test ? 64 : limit,
+                    gpuLayers, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram,
+                    test
+                );
+                prefs.edit().putBoolean("running", false).commit();
+                String reply = new String(output.toByteArray(), UTF_8);
+                AbilityEngine.ParsedAction pa = (!test && !reply.isEmpty()) ? AbilityEngine.parseAndSave(this, reply) : null;
+                String clean = (!test && !reply.isEmpty()) ? AbilityEngine.stripBlocks(reply) : reply;
+                String disp = clean.isEmpty() ? (reply.isEmpty() ? (err.isEmpty() ? "Done" : err) : reply) : clean;
+                finalDisp = disp;
+                boolean cont = (!test && pa != null && pa.needsFollowUp && !stopped && step < MAX_STEPS);
+
+                if (!test && !reply.isEmpty()) {
+                    localHist = prefix + reply + "<|im_end|>\n";
+                    history = localHist;
+                    if (step == 1) turns.add(new CloudClient.Turn("user", q));
+                    turns.add(new CloudClient.Turn("assistant", reply));
+                }
+                final AbilityEngine.ParsedAction paUi = pa;
+                final String dispUi = disp;
+                final String errUi = err;
+                final String stUi = err.isEmpty() ? ((curStep > 1 ? ("Step " + curStep + " · ") : "") + speed()) : err;
+                runOnUiThread(() -> {
+                    status.setText(cont ? ("Agent step " + (curStep + 1) + " · observing screen…") : stUi);
+                    if (answerMeta != null) answerMeta.setText(stUi);
+                    answer.setText(test ? dispUi : renderMarkdown(dispUi));
+                    if (!test && !reply.isEmpty()) renderAbilityCard(paUi);
+                    if (cont) {
+                        answer = assistantBubble("Local · Step " + (curStep + 1), "Observing screen & planning next step…");
+                    }
+                    if (test && errUi.isEmpty() && tokens > 1) {
+                        String prev = prefs.getString("scores", "");
+                        String score = profile() + "\n" + speed();
+                        prefs.edit().putString("scores", score + "\n" + prev.substring(0, Math.min(450, prev.length()))).apply();
+                        answer.append("\n\n" + score);
+                    }
+                    bottom();
+                });
+                if (!cont) break;
+                curUser = "[Step " + step + " Observation]\n" + pa.observation
+                    + "\nContinue toward the user's goal, or omit [[CONTINUE]] when finished.";
+            }
+            final String speakText = finalDisp;
             runOnUiThread(() -> {
                 lock(false);
-                String st = err.isEmpty() ? speed() : err;
-                status.setText(st);
-                if (answerMeta != null) answerMeta.setText(st);
-                String disp = clean.isEmpty() ? (reply.isEmpty() ? (err.isEmpty() ? "Done" : err) : reply) : clean;
-                answer.setText(test ? disp : renderMarkdown(disp));
-                if (!test && !reply.isEmpty()) {
-                    history = prefix + reply + "<|im_end|>\n";
-                    turns.add(new CloudClient.Turn("user", q));
-                    turns.add(new CloudClient.Turn("assistant", reply));
-                    renderAbilityCard(pa);
+                if (!test && !speakText.isEmpty()) {
                     if (hasCloud() && routeMode != 1) {
                         TextView esc = chip("Ask Cloud (" + shortCloudModel() + ") ↗", cSurfaceContainer, cOnSurfaceVar, cOutline, () -> {
                             if (!busy) startWithPrompt(false, q, true);
@@ -1294,15 +1364,9 @@ public class Main extends Activity {
                         chat.addView(esc, new LinearLayout.LayoutParams(-2, -2));
                     }
                     if (shouldSpeak && ttsReady && tts != null) {
-                        String spoken = cleanForSpeech(disp);
+                        String spoken = cleanForSpeech(speakText);
                         if (!spoken.isEmpty()) tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
                     }
-                }
-                if (test && err.isEmpty() && tokens > 1) {
-                    String prev = prefs.getString("scores", "");
-                    String score = profile() + "\n" + speed();
-                    prefs.edit().putString("scores", score + "\n" + prev.substring(0, Math.min(450, prev.length()))).apply();
-                    answer.append("\n\n" + score);
                 }
                 bottom();
             });

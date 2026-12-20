@@ -29,7 +29,8 @@ public class CloudClient {
         "summarize", "summary", "essay", "article", "report", "strategy", "plan",
         "pros and cons", "tradeoff", "trade-off", "why does", "how does", "step by step",
         "in detail", "comprehensive", "thorough", "latest", "current", "news", "today",
-        "ability", "automate", "automation", "tasker", "autoinput", "macro", "workflow"
+        "ability", "automate", "automation", "macro", "workflow",
+        "and then", "then tap", "then click", "then type", "then scroll", "on my screen", "check my screen"
     };
 
     /** Returns true if the prompt should route to the cloud model in Hybrid mode. */

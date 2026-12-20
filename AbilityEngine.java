@@ -66,6 +66,9 @@ public class AbilityEngine {
         public String toolName;
         public JSONObject toolArgs;
         public String toolResult = "";
+        public List<String> toolResults = new ArrayList<>();
+        public boolean needsFollowUp = false;
+        public String observation = "";
         public String error = "";
     }
 
@@ -168,8 +171,15 @@ public class AbilityEngine {
         md.append("- `calendar_event`: `{\"tool\":\"calendar_event\",\"title\":\"Study session\",\"description\":\"Library\"}`\n");
         md.append("- `ui_click`: `{\"tool\":\"ui_click\",\"text\":\"Play\"}` (or `\"id\":\"view_id\"` — taps any UI element natively)\n");
         md.append("- `ui_type`: `{\"tool\":\"ui_type\",\"text\":\"hello\",\"target\":\"search\"}` (types into focused/matching input)\n");
+        md.append("- `ui_swipe`: `{\"tool\":\"ui_swipe\",\"direction\":\"up|down|left|right\"}` (scrolls or swipes the screen)\n");
         md.append("- `ui_global`: `{\"tool\":\"ui_global\",\"action\":\"home|back|recents|notifications|quick_settings|lock_screen|screenshot\"}`\n");
+        md.append("- `wait`: `{\"tool\":\"wait\",\"ms\":800}` (pauses briefly for an app/UI to load)\n");
         md.append("- `read_screen`: `{\"tool\":\"read_screen\"}` (reads visible buttons & text on screen)\n\n");
+
+        md.append("## Multi-Step Agent Execution (ReAct Loop — up to 6 steps)\n");
+        md.append("- You can emit MULTIPLE `[[TOOL]]...[[/TOOL]]` blocks in one reply to execute compound commands in sequence (e.g. turn on flashlight AND set a timer).\n");
+        md.append("- For multi-step UI tasks (e.g. open an app, inspect what is on screen, click a button, type text), emit your tool(s) and end your turn with `[[CONTINUE]]` (or call `read_screen`). Orbit will execute your step, capture the live screen UI tree, and feed `[Observation]` back to you for the next step.\n");
+        md.append("- Once the user's full goal is complete, omit `[[CONTINUE]]` and reply concisely with what you did.\n\n");
 
         md.append("## Self-Extending Native Orbit Macros (Zero External Apps)\n");
         md.append("If the user asks for something not covered above, CREATE a reusable native macro:\n");
@@ -220,12 +230,13 @@ public class AbilityEngine {
         }
         // Compact prompt with 1-shot example for fast on-device micro-models (4/4 tool-calling on LFM3-1.7B & Qwen3.5-2B)
         StringBuilder sb = new StringBuilder();
-        sb.append("You are Orbit, an Android voice assistant with real phone control. ALWAYS call a tool using [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]] when asked to control the phone.\n")
+        sb.append("You are Orbit, an Android voice assistant with real multi-step phone control. ALWAYS call tool(s) using [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]] when asked to control the phone. Emit multiple [[TOOL]] blocks for compound commands, or append [[CONTINUE]] after opening an app/UI step to see the screen and continue.\n")
           .append("Tools: play_music(query), media_control(cmd:play|pause|toggle|next|previous), set_volume(level|cmd), ")
-          .append("set_timer(seconds,label), set_alarm(hour,minute,label), navigate(destination), open_app(app), ")
+          .append("set_timer(seconds,label), set_alarm(hour,minute,label), navigate(maps_address), open_app(app_name), ")
           .append("flashlight(state:on|off|toggle), send_sms(to,body), call(number), web_search(query), calendar_event(title,description), ")
-          .append("ui_click(text|id), ui_type(text,target), ui_global(action), read_screen().\n")
-          .append("Example:\nUser: Set a 2 minute timer\nAssistant: [[TOOL]]{\"tool\":\"set_timer\",\"seconds\":120,\"label\":\"Timer\"}[[/TOOL]] Timer set for 2 minutes.\n");
+          .append("ui_click(text|id), ui_type(text,target), ui_swipe(direction), ui_global(action), wait(ms), read_screen().\n")
+          .append("Examples:\nUser: Set a 2 minute timer\nAssistant: [[TOOL]]{\"tool\":\"set_timer\",\"seconds\":120,\"label\":\"Timer\"}[[/TOOL]] Timer set for 2 minutes.\n")
+          .append("User: Open Settings and tap Wi-Fi\nAssistant: [[TOOL]]{\"tool\":\"open_app\",\"app\":\"Settings\"}[[/TOOL]] [[CONTINUE]]\n");
         List<Ability> list = loadAll(ctx);
         if (!list.isEmpty()) {
             sb.append("Saved abilities ([[RUN_ABILITY]]{\"name\":\"...\"}[[/RUN_ABILITY]]): ");
@@ -259,27 +270,86 @@ public class AbilityEngine {
         return block.trim();
     }
 
+    private static List<String> extractAllBlocks(String text, String startTag, String endTag) {
+        List<String> out = new ArrayList<>();
+        int pos = 0;
+        String altEnd = endTag.startsWith("[[/") ? endTag.substring(1, endTag.length() - 1) : null;
+        while (pos < text.length()) {
+            int s = text.indexOf(startTag, pos);
+            if (s < 0) break;
+            s += startTag.length();
+            int e = text.indexOf(endTag, s);
+            int endLen = endTag.length();
+            if (e < 0 && altEnd != null) {
+                e = text.indexOf(altEnd, s);
+                endLen = altEnd.length();
+            }
+            if (e < 0) break;
+            String block = text.substring(s, e).trim();
+            if (block.startsWith("```")) {
+                int nl = block.indexOf('\n');
+                if (nl > 0) block = block.substring(nl + 1);
+                int fence = block.lastIndexOf("```");
+                if (fence > 0) block = block.substring(0, fence);
+            }
+            out.add(block.trim());
+            pos = e + endLen;
+        }
+        return out;
+    }
+
     public static String stripBlocks(String text) {
         String out = text.replaceAll("(?s)\\[\\[TOOL\\]\\].*?\\[{1,2}/TOOL\\]{1,2}", "");
         out = out.replaceAll("(?s)\\[\\[CREATE_ABILITY\\]\\].*?\\[{1,2}/CREATE_ABILITY\\]{1,2}", "");
         out = out.replaceAll("(?s)\\[\\[RUN_ABILITY\\]\\].*?\\[{1,2}/RUN_ABILITY\\]{1,2}", "");
+        out = out.replace("[[CONTINUE]]", "");
         return out.trim();
     }
 
     public static ParsedAction parseAndSave(Context ctx, String reply) {
         ParsedAction res = new ParsedAction();
-        String toolJson = extractBlock(reply, "[[TOOL]]", "[[/TOOL]]");
-        if (toolJson != null) {
+        boolean wantsContinue = reply.contains("[[CONTINUE]]");
+        boolean calledReadScreen = false;
+        boolean touchedUi = false;
+        StringBuilder obs = new StringBuilder();
+
+        List<String> toolBlocks = extractAllBlocks(reply, "[[TOOL]]", "[[/TOOL]]");
+        for (int i = 0; i < toolBlocks.size(); i++) {
+            String toolJson = toolBlocks.get(i);
             try {
                 JSONObject o = new JSONObject(toolJson);
-                res.toolName = o.optString("tool", "").trim().toLowerCase(Locale.US);
+                String tname = o.optString("tool", "").trim().toLowerCase(Locale.US);
+                if (tname.isEmpty()) continue;
+                res.toolName = tname;
                 res.toolArgs = o;
-                if (!res.toolName.isEmpty()) {
-                    res.toolResult = executeBuiltIn(ctx, res.toolName, o);
+                String tr = executeBuiltIn(ctx, tname, o);
+                res.toolResults.add(tr);
+                obs.append("- ").append(tname).append(": ").append(tr).append("\n");
+                if ("read_screen".equals(tname)) calledReadScreen = true;
+                if ("open_app".equals(tname) || "ui_click".equals(tname) || "ui_type".equals(tname)
+                    || "ui_swipe".equals(tname) || "ui_global".equals(tname)) {
+                    touchedUi = true;
+                    if (i + 1 < toolBlocks.size()) {
+                        try { Thread.sleep(450); } catch (InterruptedException ignored) {}
+                    }
                 }
             } catch (Exception ex) {
-                res.error = "Invalid tool JSON: " + ex.getMessage();
+                String em = "Invalid tool JSON: " + ex.getMessage();
+                res.error = em;
+                res.toolResults.add(em);
+                obs.append("- error: ").append(em).append("\n");
             }
+        }
+        if (!res.toolResults.isEmpty()) {
+            res.toolResult = String.join("  ·  ", res.toolResults);
+        }
+        if (calledReadScreen || wantsContinue) {
+            res.needsFollowUp = true;
+            if (touchedUi && !calledReadScreen && OrbitAutomationService.isRunning()) {
+                try { Thread.sleep(650); } catch (InterruptedException ignored) {}
+                obs.append("\n[Live Screen]\n").append(OrbitAutomationService.readScreen(35)).append("\n");
+            }
+            res.observation = obs.toString().trim();
         }
         String createJson = extractBlock(reply, "[[CREATE_ABILITY]]", "[[/CREATE_ABILITY]]");
         if (createJson != null) {
@@ -442,6 +512,23 @@ public class AbilityEngine {
                     String target = args.optString("target", "");
                     boolean ok = OrbitAutomationService.typeText(txt, target, 3000);
                     return ok ? "Typed text" : "No editable input found";
+                }
+                case "ui_swipe": {
+                    if (!OrbitAutomationService.isRunning()) return "Enable Orbit Native Automation in Accessibility Settings";
+                    String dir = args.optString("direction", "up").trim().toLowerCase(Locale.US);
+                    boolean ok;
+                    switch (dir) {
+                        case "down": ok = OrbitAutomationService.swipeSync(540, 600, 540, 1700, 320); break;
+                        case "left": ok = OrbitAutomationService.swipeSync(900, 1200, 180, 1200, 280); break;
+                        case "right": ok = OrbitAutomationService.swipeSync(180, 1200, 900, 1200, 280); break;
+                        default: ok = OrbitAutomationService.swipeSync(540, 1700, 540, 600, 320); break;
+                    }
+                    return ok ? ("Swiped " + dir) : "Swipe failed";
+                }
+                case "wait": {
+                    int ms = Math.min(Math.max(args.optInt("ms", 600), 100), 5000);
+                    try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
+                    return "Waited " + ms + " ms";
                 }
                 case "ui_global": {
                     if (!OrbitAutomationService.isRunning()) return "Enable Orbit Native Automation in Accessibility Settings";
