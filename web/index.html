@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Orbit — Hybrid On-Device &amp; Cloud Android AI Agent</title>
+  <meta name="description" content="Orbit is a performance-tuned Android AI voice assistant combining local OpenCL/CPU/Hexagon GGUF inference, automatic OpenRouter cloud escalation, native phone control, and self-extending Tasker + AutoInput abilities." />
+  <link rel="canonical" href="https://valorance.net/orbit/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://valorance.net/orbit/" />
+  <meta property="og:title" content="Orbit — Hybrid On-Device &amp; Cloud Android AI Agent" />
+  <meta property="og:description" content="Fast on-device GGUF inference on Snapdragon Adreno OpenCL &amp; ARM64, seamless OpenRouter cloud routing, and self-extending Tasker/AutoInput phone automation." />
+  <style>
+    :root {
+      --bg: #0b100e;
+      --surface: #121a16;
+      --surface-hi: #19241f;
+      --border: #25362e;
+      --text: #e6f0eb;
+      --muted: #93a99f;
+      --accent: #6ee0b2;
+      --accent-dim: rgba(110, 224, 178, 0.14);
+      --accent-strong: #14684d;
+      --sidebar-w: 240px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      display: flex;
+      min-height: 100vh;
+    }
+    /* Sidebar matching valorance.net/night structure */
+    aside#sidebar {
+      position: fixed;
+      inset: 0 auto 0 0;
+      width: var(--sidebar-w);
+      background: #080c0a;
+      border-right: 1px solid var(--border);
+      padding: 2.5rem 1.75rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      z-index: 20;
+    }
+    aside#sidebar nav ul { list-style: none; display: flex; flex-direction: column; gap: 0.75rem; }
+    aside#sidebar nav a {
+      display: block;
+      text-decoration: none;
+      color: var(--muted);
+      font-size: 0.85rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 0.45rem 0;
+      border-bottom: 1px solid transparent;
+      transition: color .2s, border-color .2s;
+    }
+    aside#sidebar nav a:hover, aside#sidebar nav a.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+    .brand-foot { font-size: 0.78rem; color: var(--muted); opacity: 0.75; }
+
+    main#wrapper {
+      margin-left: var(--sidebar-w);
+      width: calc(100% - var(--sidebar-w));
+    }
+    section {
+      padding: 5.5rem clamp(1.5rem, 6vw, 5.5rem);
+      border-bottom: 1px solid var(--border);
+      max-width: 1120px;
+    }
+    section#intro {
+      min-height: 82vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      background: radial-gradient(900px 420px at 15% 15%, rgba(110, 224, 178, 0.12), transparent 65%);
+      max-width: none;
+    }
+    .inner { max-width: 960px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.35rem 0.9rem;
+      border-radius: 999px;
+      background: var(--accent-dim);
+      border: 1px solid rgba(110, 224, 178, 0.32);
+      color: var(--accent);
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 1.4rem;
+    }
+    h1 {
+      font-size: clamp(2.8rem, 6vw, 4.6rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.05;
+      margin-bottom: 1.1rem;
+    }
+    .lead {
+      font-size: clamp(1.08rem, 1.8vw, 1.32rem);
+      color: var(--muted);
+      max-width: 680px;
+      margin-bottom: 2.2rem;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 0.9rem; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.85rem 1.5rem;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      text-decoration: none;
+      transition: transform .15s, background .2s, border-color .2s;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary { background: var(--accent); color: #05261a; }
+    .btn-ghost { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    .btn-ghost:hover { border-color: var(--accent); }
+
+    h2 {
+      font-size: clamp(1.7rem, 3vw, 2.3rem);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 0.8rem;
+    }
+    .sub { color: var(--muted); margin-bottom: 2.2rem; max-width: 720px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 1.25rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 1.5rem;
+      transition: border-color .2s, transform .15s;
+    }
+    .card:hover { border-color: rgba(110, 224, 178, 0.45); transform: translateY(-2px); }
+    .card h3 { font-size: 1.08rem; margin-bottom: 0.5rem; color: var(--text); }
+    .card p { font-size: 0.92rem; color: var(--muted); }
+    .tag {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-dim);
+      padding: 0.2rem 0.6rem;
+      border-radius: 8px;
+      margin-bottom: 0.7rem;
+    }
+
+    /* Benchmarks */
+    .bench-list { display: flex; flex-direction: column; gap: 1rem; margin-top: 1.2rem; }
+    .bench-row {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.1rem 1.3rem;
+    }
+    .bench-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.5rem; gap: 1rem; }
+    .bench-name { font-weight: 600; font-size: 0.96rem; }
+    .bench-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); font-weight: 700; font-size: 0.95rem; }
+    .bar-bg { height: 10px; background: var(--surface-hi); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #168460, var(--accent)); border-radius: 999px; }
+
+    pre {
+      background: #080d0b;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.25rem;
+      overflow-x: auto;
+      font-size: 0.85rem;
+      color: #c9e6d8;
+      margin-top: 1rem;
+    }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+    @media (max-width: 860px) {
+      aside#sidebar { position: static; width: 100%; border-right: none; border-bottom: 1px solid var(--border); padding: 1.2rem 1.5rem; }
+      aside#sidebar nav ul { flex-direction: row; flex-wrap: wrap; gap: 1rem; }
+      .brand-foot { display: none; }
+      body { flex-direction: column; }
+      main#wrapper { margin-left: 0; width: 100%; }
+      section { padding: 3.5rem 1.4rem; }
+    }
+  </style>
+</head>
+<body>
+  <aside id="sidebar">
+    <nav>
+      <ul>
+        <li><a href="../">All projects ↗</a></li>
+        <li><a href="#intro" class="active">Orbit</a></li>
+        <li><a href="#architecture">Architecture</a></li>
+        <li><a href="#benchmarks">Benchmarks</a></li>
+        <li><a href="#control">Phone Control</a></li>
+        <li><a href="#agent">AGENT.md</a></li>
+      </ul>
+    </nav>
+    <div class="brand-foot">valorance.net / orbit</div>
+  </aside>
+
+  <main id="wrapper">
+    <section id="intro">
+      <div class="inner">
+        <div class="pill">Android · Snapdragon 8 Gen 3 · Material 3</div>
+        <h1>Orbit</h1>
+        <p class="lead">A performance-tuned hybrid Android AI voice assistant. Runs ultra-fast local GGUF models via Adreno OpenCL, big-core ARM64 CPU, Vulkan, and Hexagon HTP, escalates complex reasoning to OpenRouter, and synthesizes its own Tasker + AutoInput phone automations.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/va1orance/orbit">View on GitHub ↗</a>
+          <a class="btn btn-ghost" href="#benchmarks">See Snapdragon 8 Gen 3 Benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="inner">
+        <h2>Hybrid Local + Cloud Architecture</h2>
+        <p class="sub">Zero-latency local execution for everyday tasks, frontier intelligence when you need it, and seamless shared conversation memory.</p>
+        <div class="grid">
+          <div class="card">
+            <span class="tag">On-Device Engine</span>
+            <h3>Auto-Tuned GGUF Backends</h3>
+            <p>Automatically profiles your imported GGUF and locks in the fastest backend — Adreno OpenCL for 1-bit/ternary Bonsai models, big-core pinned ARM64 NEON/i8mm CPU for hybrid conv models, plus Vulkan &amp; Hexagon HTP support.</p>
+          </div>
+          <div class="card">
+            <span class="tag">Hybrid Router</span>
+            <h3>OpenRouter / OpenAI SSE</h3>
+            <p>Simple prompts and tool calls execute locally with zero API cost. Complex reasoning, coding, and ability synthesis automatically stream from any OpenAI-compatible cloud endpoint, with <code>/cloud</code>, <code>/local</code>, and one-tap escalation.</p>
+          </div>
+          <div class="card">
+            <span class="tag">System Integration</span>
+            <h3>Native Power-Button Assistant</h3>
+            <p>Registers as an Android <code>VoiceInteractionService</code> and <code>ACTION_ASSIST</code> role holder, replacing vendor assistants on HyperOS with instant voice listening and on-device TTS replies at 0% idle battery.</p>
+          </div>
+          <div class="card">
+            <span class="tag">Material Design 3</span>
+            <h3>Adaptive Expressive UI</h3>
+            <p>Adaptive Light &amp; Dark sage-emerald tonal surfaces, crisp Material vector controls, inline Markdown rendering, quick-action cards, and live native crash &amp; benchmark diagnostics.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmarks">
+      <div class="inner">
+        <h2>Xiaomi 14 Pro Benchmarks</h2>
+        <p class="sub">Measured directly on Snapdragon 8 Gen 3 (Adreno 750 + 1× Cortex-X4 / 5× Cortex-A720 + Hexagon v75, 16 GB LPDDR5X) using Orbit’s native engine.</p>
+        <div class="bench-list">
+          <div class="bench-row">
+            <div class="bench-head">
+              <span class="bench-name">PrismML Bonsai-4B (Q1_0, 572 MB) · Adreno 750 OpenCL</span>
+              <span class="bench-val">19.21 tok/s</span>
+            </div>
+            <div class="bar-bg"><div class="bar-fill" style="width: 100%"></div></div>
+          </div>
+          <div class="bench-row">
+            <div class="bench-head">
+              <span class="bench-name">PrismML Bonsai-4B (Q1_0, 572 MB) · Big-Core CPU 6T + FA</span>
+              <span class="bench-val">14.67 tok/s</span>
+            </div>
+            <div class="bar-bg"><div class="bar-fill" style="width: 76%"></div></div>
+          </div>
+          <div class="bench-row">
+            <div class="bench-head">
+              <span class="bench-name">PrismML Bonsai-8B (Q1_0, 1.16 GB) · Adreno 750 OpenCL</span>
+              <span class="bench-val">12.05 tok/s</span>
+            </div>
+            <div class="bar-bg"><div class="bar-fill" style="width: 63%"></div></div>
+          </div>
+          <div class="bench-row">
+            <div class="bench-head">
+              <span class="bench-name">Liquid AI LFM2.5-1.2B (Q4_K_M, 731 MB) · CPU 6T (pp 141.7 tok/s)</span>
+              <span class="bench-val">8.42 tok/s</span>
+            </div>
+            <div class="bar-bg"><div class="bar-fill" style="width: 44%"></div></div>
+          </div>
+          <div class="bench-row">
+            <div class="bench-head">
+              <span class="bench-name">Nanbeige4.3-3B Looped (Q4_K_M, 2.39 GB) · CPU 6T + FA / Vulkan</span>
+              <span class="bench-val">8.28 tok/s</span>
+            </div>
+            <div class="bar-bg"><div class="bar-fill" style="width: 43%"></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="control">
+      <div class="inner">
+        <h2>Native Phone Control</h2>
+        <p class="sub">Twelve high-frequency voice assistant actions work instantaneously out of the box with zero cloud round-trip.</p>
+        <div class="grid">
+          <div class="card"><h3>Music &amp; Media</h3><p><code>play_music</code> via Spotify search intent, plus zero-UI <code>media_control</code> (play, pause, next, previous) and <code>set_volume</code>.</p></div>
+          <div class="card"><h3>Timers &amp; Alarms</h3><p>Direct background <code>set_timer</code> and <code>set_alarm</code> via Android AlarmClock API with <code>EXTRA_SKIP_UI</code>.</p></div>
+          <div class="card"><h3>Apps &amp; Navigation</h3><p>Fuzzy <code>open_app</code> resolution across all installed packages, turn-by-turn Google Maps <code>navigate</code>, and <code>web_search</code>.</p></div>
+          <div class="card"><h3>Hardware &amp; Comms</h3><p>Direct Camera2 <code>flashlight</code> control, <code>send_sms</code>, <code>call</code>, and pre-filled <code>calendar_event</code> creation.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="agent">
+      <div class="inner">
+        <h2>Self-Extending Abilities via <code>AGENT.md</code></h2>
+        <p class="sub">When asked to do something beyond its built-in tools, Orbit reads its live <code>AGENT.md</code> playbook (indexed with your phone’s installed packages and Tasker/AutoInput schema), synthesizes a valid Tasker <code>.tsk.xml</code> with AutoInput v2 UI steps, saves it to its Abilities library, and updates <code>AGENT.md</code> so even the local model can trigger it by name.</p>
+<pre><code>[[CREATE_ABILITY]]
+{
+  "name": "play_spotify_liked",
+  "description": "Open Spotify and play Liked Songs",
+  "kind": "tasker_xml",
+  "task_name": "Orbit_Play_Spotify_Liked",
+  "steps": [
+    {"type": "launch_app", "pkg": "com.spotify.music"},
+    {"type": "wait", "ms": 1500},
+    {"type": "autoinput_click", "text": "Your Library"},
+    {"type": "wait", "ms": 800},
+    {"type": "autoinput_click", "text": "Liked Songs"}
+  ]
+}
+[[/CREATE_ABILITY]]</code></pre>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

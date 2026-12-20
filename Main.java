@@ -1,0 +1,1202 @@
+package local.orbit;
+
+import android.app.*;
+import android.content.*;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.net.Uri;
+import android.os.*;
+import android.speech.*;
+import android.speech.tts.TextToSpeech;
+import android.text.*;
+import android.text.style.*;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+public class Main extends Activity {
+    static { System.loadLibrary("orbit"); }
+    native void stopNative();
+    native String runNative(String dir, String dataDir, String path, byte[] prompt,
+                            int mode, int threads, int context, int limit,
+                            int gpuLayers, boolean flashAttn, boolean kvQ8,
+                            boolean offloadKqv, boolean vkFp16, boolean test);
+
+    static final ExecutorService worker = Executors.newSingleThreadExecutor();
+
+    // Material Design 3 adaptive tonal palette (Light & Dark)
+    boolean isDark;
+    int cSurface, cSurfaceContainer, cSurfaceHigh, cCard, cPrimary, cOnPrimary;
+    int cPrimaryContainer, cOnPrimaryContainer, cSecondaryContainer, cOnSurface, cOnSurfaceVar, cOutline;
+    int cErrorBg, cOnError, cRipple, cCodeBg;
+
+    final String[] modes = {"CPU", "Vulkan", "OpenCL", "Hexagon"};
+    final String[] routeLabels = {"Hybrid (Auto)", "Local only", "Cloud only"};
+    final String[] layerLabels = {"All", "24", "16", "8", "4"};
+    final int[] layerValues = {-1, 24, 16, 8, 4};
+
+    SharedPreferences prefs;
+    LinearLayout chat, root;
+    ScrollView scroll;
+    TextView status, model, routePill, answer, answerMeta;
+    ImageView sendBtn, micBtn, settingsBtn;
+    EditText input;
+    int mode, threads, window, limit, gpuLayers, routeMode;
+    String history = "", path = "", name = "", crashedMode = "";
+    String cloudUrl = "https://openrouter.ai/api/v1", cloudKey = "", cloudModel = "google/gemini-2.5-flash";
+    List<CloudClient.Turn> turns = new ArrayList<>();
+    AtomicBoolean cloudCancel = new AtomicBoolean(false);
+    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, speakReplies, xiaoaiBridge, listening, voiceTurn, activeCloud;
+    SpeechRecognizer recognizer;
+    TextToSpeech tts;
+    boolean ttsReady;
+    volatile boolean stopped;
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    long last;
+    float rate, ppRate;
+    int tokens;
+
+    void initPalette() {
+        isDark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        if (isDark) {
+            cSurface = 0xff0d1310;
+            cSurfaceContainer = 0xff17201c;
+            cSurfaceHigh = 0xff212c27;
+            cCard = 0xff141b18;
+            cPrimary = 0xff7cdab3;
+            cOnPrimary = 0xff003827;
+            cPrimaryContainer = 0xff0e4f3b;
+            cOnPrimaryContainer = 0xffb8f0d4;
+            cSecondaryContainer = 0xff1f312a;
+            cOnSurface = 0xffe4eee9;
+            cOnSurfaceVar = 0xff9bb0a6;
+            cOutline = 0xff2d3d36;
+            cErrorBg = 0xff4c1816;
+            cOnError = 0xffffdad6;
+            cRipple = 0x337cdab3;
+            cCodeBg = 0xff22302a;
+        } else {
+            cSurface = 0xfff5faf7;
+            cSurfaceContainer = 0xffe9f2ec;
+            cSurfaceHigh = 0xffdce8e0;
+            cCard = 0xffffffff;
+            cPrimary = 0xff14684d;
+            cOnPrimary = 0xffffffff;
+            cPrimaryContainer = 0xffbdf0d7;
+            cOnPrimaryContainer = 0xff042117;
+            cSecondaryContainer = 0xffd5ebe0;
+            cOnSurface = 0xff141d19;
+            cOnSurfaceVar = 0xff4a5f56;
+            cOutline = 0xffcddcd2;
+            cErrorBg = 0xfffce8e6;
+            cOnError = 0xff8c1d18;
+            cRipple = 0x2214684d;
+            cCodeBg = 0xffe5efe8;
+        }
+    }
+
+    int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
+    Drawable shape(int fill, int stroke, int radiusDp, boolean ripple) {
+        GradientDrawable b = new GradientDrawable();
+        b.setColor(fill);
+        b.setCornerRadius(dp(radiusDp));
+        if (stroke != 0) b.setStroke(dp(1), stroke);
+        if (!ripple) return b;
+        return new RippleDrawable(ColorStateList.valueOf(cRipple), b, b);
+    }
+
+    GradientDrawable bubbleShape(int fill, int stroke, boolean user) {
+        GradientDrawable b = new GradientDrawable();
+        b.setColor(fill);
+        float r = dp(22), tail = dp(6);
+        b.setCornerRadii(user
+            ? new float[]{r, r, r, r, tail, tail, r, r}
+            : new float[]{r, r, r, r, r, r, tail, tail});
+        if (stroke != 0) b.setStroke(dp(1), stroke);
+        return b;
+    }
+
+    LinearLayout line(boolean row) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(row ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        l.setGravity(row ? Gravity.CENTER_VERTICAL : Gravity.START);
+        return l;
+    }
+
+    TextView text(String label, int sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
+        t.setLineSpacing(dp(3), 1.08f);
+        return t;
+    }
+
+    int resId(String name) {
+        return getResources().getIdentifier(name, "drawable", getPackageName());
+    }
+
+    ImageView iconBtn(String iconName, int bgColor, int tintColor, int sizeDp, Runnable action) {
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(resId(iconName));
+        iv.setColorFilter(tintColor, PorterDuff.Mode.SRC_IN);
+        iv.setBackground(shape(bgColor, 0, sizeDp / 2, true));
+        int pad = dp(sizeDp / 4);
+        iv.setPadding(pad, pad, pad, pad);
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
+        iv.setOnClickListener(v -> action.run());
+        return iv;
+    }
+
+    TextView chip(String label, int fill, int fg, int stroke, Runnable action) {
+        TextView t = text(label, 13, fg, true);
+        t.setBackground(shape(fill, stroke, 20, true));
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(15), dp(9), dp(15), dp(9));
+        t.setMinHeight(dp(40));
+        t.setOnClickListener(v -> action.run());
+        return t;
+    }
+
+    LinearLayout actionCard(String title, String subtitle, Runnable action) {
+        LinearLayout c = line(false);
+        c.setBackground(shape(cCard, cOutline, 18, true));
+        c.setPadding(dp(14), dp(12), dp(14), dp(12));
+        c.setElevation(dp(1));
+        c.addView(text(title, 14, cOnSurface, true));
+        gap(c, 3);
+        c.addView(text(subtitle, 12, cOnSurfaceVar, false));
+        c.setOnClickListener(v -> action.run());
+        return c;
+    }
+
+    /** Lightweight Markdown renderer for bold, inline code, headings, and bullets. */
+    CharSequence renderMarkdown(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        String[] lines = raw.split("\n", -1);
+        for (int li = 0; li < lines.length; li++) {
+            String ln = lines[li];
+            boolean isHeading = false;
+            if (ln.startsWith("### ")) { ln = ln.substring(4); isHeading = true; }
+            else if (ln.startsWith("## ")) { ln = ln.substring(3); isHeading = true; }
+            else if (ln.startsWith("# ")) { ln = ln.substring(2); isHeading = true; }
+            else if (ln.startsWith("- ") || ln.startsWith("* ")) { ln = "•  " + ln.substring(2); }
+
+            int lineStart = sb.length();
+            int i = 0;
+            while (i < ln.length()) {
+                if (i + 1 < ln.length() && ln.charAt(i) == '*' && ln.charAt(i + 1) == '*') {
+                    int end = ln.indexOf("**", i + 2);
+                    if (end > i + 2) {
+                        int s = sb.length();
+                        sb.append(ln.substring(i + 2, end));
+                        sb.setSpan(new StyleSpan(Typeface.BOLD), s, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        i = end + 2;
+                        continue;
+                    }
+                }
+                if (ln.charAt(i) == '`') {
+                    int end = ln.indexOf('`', i + 1);
+                    if (end > i + 1) {
+                        int s = sb.length();
+                        sb.append(ln.substring(i + 1, end));
+                        sb.setSpan(new TypefaceSpan("monospace"), s, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(new BackgroundColorSpan(cCodeBg), s, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+                sb.append(ln.charAt(i++));
+            }
+            if (isHeading) {
+                sb.setSpan(new StyleSpan(Typeface.BOLD), lineStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new RelativeSizeSpan(1.08f), lineStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (li + 1 < lines.length) sb.append('\n');
+        }
+        return sb;
+    }
+
+    void gap(LinearLayout l, int n) { l.addView(new View(this), dp(n), dp(n)); }
+    void fill(LinearLayout row, View v) { row.addView(v, new LinearLayout.LayoutParams(0, -2, 1)); }
+    void bottom() { scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN)); }
+    void note(String msg) { Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); }
+
+    /** Automatically selects the fastest verified backend & flags for each model family. */
+    String autoOptimizeForModel(String label) {
+        String low = label == null ? "" : label.toLowerCase(Locale.US);
+        if (low.contains("bonsai") || low.contains("q1_0") || low.contains("q2_0")) {
+            mode = 2; // OpenCL (2x+ faster than CPU on Adreno 750 Q1_0 / Q2_0 kernels!)
+            gpuLayers = -1;
+            threads = 6;
+            flashAttn = false; // OpenCL AUTO FA (forced FA=1 crashes OpenCL on Bonsai)
+            offloadKqv = true;
+            thinking = false;
+        } else if (low.contains("lfm")) {
+            mode = 0; // CPU 6T (hybrid conv layers)
+            gpuLayers = -1;
+            threads = 6;
+            flashAttn = false;
+            offloadKqv = false;
+            thinking = false;
+        } else if (low.contains("nanbeige")) {
+            mode = 0;
+            gpuLayers = -1;
+            threads = 6;
+            flashAttn = true;
+            offloadKqv = false;
+            thinking = false;
+        } else {
+            mode = 0;
+            gpuLayers = -1;
+            threads = 6;
+            flashAttn = true;
+            offloadKqv = false;
+            thinking = false;
+        }
+        prefs.edit()
+            .putInt("mode", mode)
+            .putInt("ngl", gpuLayers)
+            .putInt("threads", threads)
+            .putBoolean("fa", flashAttn)
+            .putBoolean("kqv", offloadKqv)
+            .putBoolean("think", thinking)
+            .apply();
+        return "Auto-tuned: " + modes[mode] + " · " + threads + "T" + (flashAttn ? " · FA" : "");
+    }
+
+    @Override public void onCreate(Bundle state) {
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        super.onCreate(state);
+        initPalette();
+        prefs = getSharedPreferences("orbit", 0);
+        path = prefs.getString("file", "");
+        name = prefs.getString("name", "");
+        mode = prefs.getInt("mode", 2);
+        threads = prefs.getInt("threads", 6);
+        window = prefs.getInt("ctx", 4096);
+        limit = prefs.getInt("limit", 512);
+        gpuLayers = prefs.getInt("ngl", -1);
+        routeMode = prefs.getInt("route", 0);
+        cloudUrl = prefs.getString("cloud_url", "https://openrouter.ai/api/v1");
+        cloudKey = prefs.getString("cloud_key", "");
+        cloudModel = prefs.getString("cloud_model", "google/gemini-2.5-flash");
+        thinking = prefs.getBoolean("think", false);
+        flashAttn = prefs.getBoolean("fa", false);
+        kvQ8 = prefs.getBoolean("kvq8", false);
+        offloadKqv = prefs.getBoolean("kqv", true);
+        vkFp16 = prefs.getBoolean("vkfp16", false);
+        speakReplies = prefs.getBoolean("tts", true);
+        xiaoaiBridge = prefs.getBoolean("xiaoai_bridge", false);
+        tts = new TextToSpeech(this, st -> {
+            ttsReady = (st == TextToSpeech.SUCCESS);
+            if (ttsReady) tts.setLanguage(Locale.getDefault());
+        });
+        worker.execute(() -> AbilityEngine.syncAgentMd(this));
+
+        if (prefs.getBoolean("running", false)) {
+            int prev = prefs.getInt("mode", 0);
+            crashedMode = modes[prev >= 0 && prev < modes.length ? prev : 0];
+            mode = 0;
+            prefs.edit().putInt("mode", 0).putBoolean("running", false).apply();
+        }
+
+        getWindow().setDecorFitsSystemWindows(false);
+        root = line(false);
+        root.setBackgroundColor(cSurface);
+        root.setOnApplyWindowInsetsListener((v, i) -> {
+            Insets a = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
+            v.setPadding(a.left + dp(16), a.top + dp(10), a.right + dp(16), a.bottom + dp(12));
+            return i;
+        });
+
+        // Material 3 Expressive Top App Bar with crisp vector icon buttons
+        LinearLayout head = line(true);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(getApplicationInfo().icon);
+        head.addView(logo, dp(36), dp(36));
+        gap(head, 10);
+
+        LinearLayout titleBox = line(false);
+        titleBox.addView(text("Orbit", 22, cOnSurface, true));
+        routePill = text("", 11, cPrimary, true);
+        titleBox.addView(routePill);
+        fill(head, titleBox);
+
+        head.addView(iconBtn("ic_bolt", cSurfaceContainer, cPrimary, 40, this::showAbilities));
+        gap(head, 8);
+        head.addView(iconBtn("ic_add", cSurfaceContainer, cOnSurface, 40, () -> { if (!busy) reset(); }));
+        gap(head, 8);
+        settingsBtn = iconBtn("ic_tune", cPrimaryContainer, cOnPrimaryContainer, 40, this::tune);
+        head.addView(settingsBtn);
+        root.addView(head);
+        gap(root, 12);
+
+        // Material 3 Outlined Model Selector Card
+        model = text("", 13, cOnSurface, true);
+        model.setSingleLine();
+        model.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        model.setBackground(shape(cCard, cOutline, 16, true));
+        model.setPadding(dp(16), dp(11), dp(16), dp(11));
+        model.setElevation(dp(1));
+        model.setOnClickListener(v -> pick());
+        root.addView(model, -1, -2);
+        gap(root, 4);
+
+        scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        chat = line(false);
+        chat.setPadding(0, dp(4), 0, dp(8));
+        scroll.addView(chat, -1, -2);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        status = text("", 12, cOnSurfaceVar, true);
+        status.setPadding(dp(8), dp(2), dp(8), dp(6));
+        root.addView(status);
+
+        // Material 3 Floating Pill Composer Bar with Vector Mic & Send/Stop Icons
+        LinearLayout bar = line(true);
+        bar.setBackground(shape(cSurfaceContainer, cOutline, 28, false));
+        bar.setPadding(dp(16), dp(6), dp(6), dp(6));
+        bar.setElevation(dp(3));
+        input = new EditText(this);
+        input.setBackground(null);
+        input.setTextColor(cOnSurface);
+        input.setHintTextColor(cOnSurfaceVar);
+        input.setTextSize(16);
+        input.setHint("Ask Orbit or control your phone…");
+        input.setMaxLines(5);
+        input.setPadding(dp(2), dp(6), dp(6), dp(6));
+        fill(bar, input);
+
+        micBtn = iconBtn("ic_mic", cSurfaceHigh, cOnSurface, 42, this::toggleVoice);
+        bar.addView(micBtn);
+        gap(bar, 6);
+
+        sendBtn = iconBtn("ic_send", cPrimary, cOnPrimary, 42, () -> {
+            if (busy) {
+                stopped = true;
+                cloudCancel.set(true);
+                stopNative();
+                status.setText("Stopping…");
+            } else {
+                start(false);
+            }
+        });
+        bar.addView(sendBtn);
+        root.addView(bar);
+
+        setContentView(root);
+        if (!isDark) {
+            getWindow().getInsetsController().setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        } else {
+            getWindow().getInsetsController().setSystemBarsAppearance(
+                0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        }
+        reset();
+        handleAssistIntent(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleAssistIntent(intent);
+    }
+
+    void handleAssistIntent(Intent intent) {
+        if (intent == null) return;
+        boolean assist = Intent.ACTION_ASSIST.equals(intent.getAction()) || intent.getBooleanExtra("orbit_voice", false);
+        if (assist) {
+            intent.removeExtra("orbit_voice");
+            root.postDelayed(() -> {
+                if (!busy && !listening) startVoice();
+            }, 180);
+        }
+    }
+
+    void toggleVoice() {
+        if (busy) return;
+        if (listening) stopVoice();
+        else startVoice();
+    }
+
+    void stopVoice() {
+        listening = false;
+        if (recognizer != null) {
+            try { recognizer.stopListening(); recognizer.cancel(); } catch (Exception ignored) {}
+        }
+        if (micBtn != null) {
+            micBtn.setBackground(shape(cSurfaceHigh, 0, 21, true));
+            micBtn.setColorFilter(cOnSurface, PorterDuff.Mode.SRC_IN);
+        }
+        status.setText(profile());
+    }
+
+    void startVoice() {
+        if (path.isEmpty() && !hasCloud()) { note("Import a GGUF model or configure Cloud in Tune"); return; }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 2);
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            note("Install 'Speech Recognition & Synthesis from Google' for voice input.");
+            input.requestFocus();
+            return;
+        }
+        if (tts != null) tts.stop();
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle params) { status.setText("Listening…"); }
+                @Override public void onBeginningOfSpeech() {}
+                @Override public void onRmsChanged(float rmsdB) {}
+                @Override public void onBufferReceived(byte[] buffer) {}
+                @Override public void onEndOfSpeech() { status.setText("Transcribing…"); }
+                @Override public void onError(int error) {
+                    stopVoice();
+                    if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                        status.setText("Voice error (" + error + ")");
+                }
+                @Override public void onResults(Bundle results) {
+                    stopVoice();
+                    ArrayList<String> list = results != null ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                    if (list != null && !list.isEmpty() && !list.get(0).trim().isEmpty()) {
+                        input.setText(list.get(0).trim());
+                        voiceTurn = true;
+                        start(false);
+                    }
+                }
+                @Override public void onPartialResults(Bundle partial) {
+                    ArrayList<String> list = partial != null ? partial.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                    if (list != null && !list.isEmpty()) input.setText(list.get(0));
+                }
+                @Override public void onEvent(int eventType, Bundle params) {}
+            });
+        }
+        listening = true;
+        micBtn.setBackground(shape(cPrimary, 0, 21, true));
+        micBtn.setColorFilter(cOnPrimary, PorterDuff.Mode.SRC_IN);
+        status.setText("Listening…");
+        Intent ri = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        ri.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        ri.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        recognizer.startListening(ri);
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(req, perms, res);
+        if (req == 2 && res.length > 0 && res[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) startVoice();
+    }
+
+    String layerTag() {
+        if (mode == 0) return "";
+        return " (" + (gpuLayers < 0 ? "all" : gpuLayers + "L") + ")";
+    }
+
+    boolean hasCloud() {
+        return !cloudUrl.trim().isEmpty() && !cloudKey.trim().isEmpty() && !cloudModel.trim().isEmpty();
+    }
+
+    String shortCloudModel() {
+        int slash = cloudModel.lastIndexOf('/');
+        return slash >= 0 && slash + 1 < cloudModel.length() ? cloudModel.substring(slash + 1) : cloudModel;
+    }
+
+    String profile() {
+        String r = routeMode == 2 ? ("Cloud · " + shortCloudModel())
+                 : (routeMode == 0 && hasCloud() ? "Hybrid · " + modes[mode] + layerTag() : modes[mode] + layerTag());
+        if (routeMode == 2) return r;
+        return r + " · " + threads + "T · " + window + " ctx" + (flashAttn ? " · FA" : "") + (kvQ8 ? " · Q8" : "");
+    }
+
+    void refreshChrome() {
+        model.setText(path.isEmpty() ? "+  Import a GGUF model" : name + "   ▾");
+        routePill.setText(routeMode == 2 ? "CLOUD  ·  v1.1" : (hasCloud() && routeMode == 0 ? "HYBRID AGENT  ·  v1.1" : "ON-DEVICE AGENT  ·  v1.1"));
+        status.setText(profile());
+    }
+
+    void reset() {
+        history = "";
+        turns.clear();
+        chat.removeAllViews();
+        gap(chat, 14);
+        refreshChrome();
+
+        if (!crashedMode.isEmpty()) {
+            LinearLayout banner = line(false);
+            banner.setBackground(shape(cErrorBg, 0, 18, false));
+            banner.setPadding(dp(16), dp(14), dp(16), dp(14));
+            banner.addView(text(crashedMode + " crashed on the last run. Returned to CPU.", 14, cOnError, true));
+            gap(banner, 8);
+            banner.addView(chip("View crash log", cCard, cOnError, 0, this::showLog));
+            chat.addView(banner, -1, -2);
+            gap(chat, 16);
+        }
+
+        // Material 3 Expressive Hero
+        LinearLayout hero = line(false);
+        hero.setPadding(dp(4), dp(6), dp(4), dp(4));
+        hero.addView(text((path.isEmpty() && !hasCloud()) ? "Your model.\nYour phone." : "How can I help?", 32, cOnSurface, true));
+        gap(hero, 8);
+        hero.addView(text((path.isEmpty() && !hasCloud())
+            ? "Import a local GGUF model or connect OpenRouter in Tune to start."
+            : "Control music, timers, maps, apps, and teach Orbit new Tasker + AutoInput abilities via AGENT.md.", 14, cOnSurfaceVar, false));
+        chat.addView(hero, -1, -2);
+        gap(chat, 18);
+
+        if (path.isEmpty() && !hasCloud()) {
+            LinearLayout row = line(true);
+            row.addView(chip("Choose model", cPrimaryContainer, cOnPrimaryContainer, 0, this::pick));
+            gap(row, 10);
+            row.addView(chip("Cloud setup", cCard, cOnSurface, cOutline, this::tune));
+            chat.addView(row);
+        } else {
+            // 2x2 Material 3 Quick-Action Card Grid (Claude / Gemini inspired)
+            LinearLayout g1 = line(true);
+            fill(g1, actionCard("Play music", "Spotify & media controls", () -> {
+                input.setText("Play ");
+                input.setSelection(input.length());
+                input.requestFocus();
+            }));
+            gap(g1, 10);
+            fill(g1, actionCard("Set a timer", "Alarms, timers & torch", () -> {
+                input.setText("Set a 5 minute timer");
+                start(false);
+            }));
+            chat.addView(g1, -1, -2);
+            gap(chat, 10);
+
+            LinearLayout g2 = line(true);
+            fill(g2, actionCard("Create ability", "Synthesize Tasker + AutoInput", () -> {
+                input.setText("Create a Tasker/AutoInput ability to ");
+                input.setSelection(input.length());
+                input.requestFocus();
+            }));
+            gap(g2, 10);
+            fill(g2, actionCard("Speed test", "Benchmark local backend", () -> {
+                if (!busy && !path.isEmpty()) start(true);
+                else note("Import a local GGUF first");
+            }));
+            chat.addView(g2, -1, -2);
+            gap(chat, 14);
+
+            LinearLayout pills = line(true);
+            pills.addView(chip("AGENT.md", cSecondaryContainer, cOnPrimaryContainer, 0, this::showAgentMd));
+            gap(pills, 8);
+            pills.addView(chip("Abilities (" + AbilityEngine.loadAll(this).size() + ")", cSurfaceContainer, cOnSurface, cOutline, this::showAbilities));
+            gap(pills, 8);
+            pills.addView(chip("Log", cCard, cOnSurfaceVar, cOutline, this::showLog));
+            chat.addView(pills);
+        }
+    }
+
+    void showAgentMd() {
+        AbilityEngine.syncAgentMd(this);
+        String content = AbilityEngine.readAgentMd(this);
+        EditText et = new EditText(this);
+        et.setText(content);
+        et.setTextSize(12);
+        et.setTextColor(cOnSurface);
+        et.setTypeface(Typeface.MONOSPACE);
+        et.setPadding(dp(16), dp(12), dp(16), dp(12));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(et);
+        new AlertDialog.Builder(this)
+            .setTitle("AGENT.md Playbook")
+            .setView(sv)
+            .setPositiveButton("Save", (a, b) -> {
+                try (FileOutputStream fos = new FileOutputStream(AbilityEngine.agentMdFile(this))) {
+                    fos.write(et.getText().toString().getBytes(UTF_8));
+                    note("Saved AGENT.md");
+                } catch (Exception ex) { note("Save failed: " + ex.getMessage()); }
+            })
+            .setNeutralButton("Refresh", (a, b) -> {
+                AbilityEngine.syncAgentMd(this);
+                note("Refreshed AGENT.md from installed apps & abilities");
+            })
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    File logFile() {
+        File ext = getExternalFilesDir(null);
+        return new File(ext != null ? ext : getFilesDir(), "orbit.log");
+    }
+
+    String readLog() {
+        File f = logFile();
+        if (!f.exists() || f.length() == 0) return "No engine log recorded yet.";
+        try {
+            long len = f.length();
+            long skip = Math.max(0, len - 24000);
+            try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
+                raf.seek(skip);
+                byte[] buf = new byte[(int) (len - skip)];
+                raf.readFully(buf);
+                return (skip > 0 ? "… (truncated)\n" : "") + new String(buf, UTF_8);
+            }
+        } catch (Exception ex) {
+            return "Failed to read log: " + ex.getMessage();
+        }
+    }
+
+    void showLog() {
+        String content = readLog();
+        TextView tv = new TextView(this);
+        tv.setText(content);
+        tv.setTextSize(11);
+        tv.setTextColor(cOnSurface);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(16), dp(12), dp(16), dp(12));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+        new AlertDialog.Builder(this)
+            .setTitle("Engine Log")
+            .setView(sv)
+            .setPositiveButton("Copy", (a, b) -> {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Orbit Log", content));
+                    note("Log copied to clipboard");
+                }
+            })
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    void lock(boolean b) {
+        busy = b;
+        sendBtn.setImageResource(resId(b ? "ic_stop" : "ic_send"));
+        sendBtn.setBackground(shape(b ? cErrorBg : cPrimary, 0, 21, true));
+        sendBtn.setColorFilter(b ? cOnError : cOnPrimary, PorterDuff.Mode.SRC_IN);
+        if (micBtn != null) micBtn.setEnabled(!b);
+        model.setEnabled(!b);
+        settingsBtn.setEnabled(!b);
+        root.setKeepScreenOn(b);
+    }
+
+    void pick() {
+        if (!busy) startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        stopped = false;
+        lock(true);
+        status.setText("Checking GGUF…");
+        worker.execute(() -> {
+            File f = new File(getFilesDir(), UUID.randomUUID() + ".gguf");
+            try {
+                String title = "Local model";
+                try (android.database.Cursor c = getContentResolver().query(uri, new String[]{"_display_name"}, null, null, null)) {
+                    if (c != null && c.moveToFirst()) title = c.getString(0);
+                }
+                try (InputStream in = getContentResolver().openInputStream(uri); FileOutputStream out = new FileOutputStream(f)) {
+                    if (in == null || in.read() != 71 || in.read() != 71 || in.read() != 85 || in.read() != 70)
+                        throw new IOException("Choose a valid GGUF file");
+                    out.write(new byte[]{71, 71, 85, 70});
+                    byte[] buf = new byte[1024 * 1024];
+                    long total = 0, mark = 0;
+                    for (int n; (n = in.read(buf)) != -1; ) {
+                        if (stopped) throw new IOException("Import stopped");
+                        out.write(buf, 0, n);
+                        total += n;
+                        if (total - mark >= 33554432) {
+                            mark = total;
+                            String msg = "Importing  ·  " + (total >> 20) + " MB";
+                            runOnUiThread(() -> status.setText(msg));
+                        }
+                    }
+                }
+                String label = title;
+                runOnUiThread(() -> {
+                    String old = path;
+                    path = f.getPath();
+                    name = label;
+                    prefs.edit().putString("file", path).putString("name", name).apply();
+                    if (!old.isEmpty()) new File(old).delete();
+                    String tuned = autoOptimizeForModel(label);
+                    lock(false);
+                    reset();
+                    note(tuned);
+                });
+            } catch (Exception ex) {
+                f.delete();
+                runOnUiThread(() -> {
+                    lock(false);
+                    status.setText("Import failed");
+                    note(ex.getMessage());
+                });
+            }
+        });
+    }
+
+    Spinner options(LinearLayout l, String title, String[] values, String active) {
+        l.addView(text(title, 12, cOnSurfaceVar, true));
+        Spinner s = new Spinner(this);
+        s.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, values));
+        int idx = Arrays.asList(values).indexOf(active);
+        s.setSelection(Math.max(0, idx));
+        l.addView(s, -1, dp(44));
+        return s;
+    }
+
+    EditText field(LinearLayout l, String title, String value, String hint, boolean secret) {
+        l.addView(text(title, 12, cOnSurfaceVar, true));
+        EditText et = new EditText(this);
+        et.setText(value);
+        et.setHint(hint);
+        et.setSingleLine();
+        et.setTextSize(14);
+        et.setTextColor(cOnSurface);
+        et.setHintTextColor(cOnSurfaceVar);
+        if (secret) et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        l.addView(et, -1, dp(46));
+        return et;
+    }
+
+    void sectionHeader(LinearLayout l, String title) {
+        gap(l, 10);
+        TextView h = text(title, 12, cPrimary, true);
+        h.setLetterSpacing(0.08f);
+        l.addView(h);
+        gap(l, 4);
+    }
+
+    void tune() {
+        if (busy) return;
+        LinearLayout l = line(false);
+        l.setPadding(dp(22), dp(8), dp(22), dp(8));
+
+        sectionHeader(l, "HYBRID CLOUD ROUTING");
+        Spinner rm = options(l, "Routing mode", routeLabels, routeLabels[routeMode]);
+        EditText cu = field(l, "OpenAI / OpenRouter Base URL", cloudUrl, "https://openrouter.ai/api/v1", false);
+        EditText ck = field(l, "API Key", cloudKey, "sk-or-v1-...", true);
+        EditText cm = field(l, "Cloud Model ID", cloudModel, "google/gemini-2.5-flash", false);
+
+        sectionHeader(l, "ON-DEVICE ENGINE");
+        Spinner d = options(l, "Compute backend", modes, modes[mode]);
+        String curLayer = "All";
+        for (int i = 0; i < layerValues.length; i++) if (layerValues[i] == gpuLayers) curLayer = layerLabels[i];
+        Spinner ng = options(l, "Offload layers", layerLabels, curLayer);
+        Spinner t = options(l, "CPU big-core threads", new String[]{"2", "4", "5", "6", "7", "8"}, "" + threads);
+        Spinner c = options(l, "Context tokens", new String[]{"2048", "4096", "8192"}, "" + window);
+        Spinner n = options(l, "Reply limit", new String[]{"128", "256", "512", "1024", "2048"}, "" + limit);
+        Spinner kv = options(l, "KV cache type", new String[]{"F16", "Q8_0"}, kvQ8 ? "Q8_0" : "F16");
+
+        CheckBox fa = new CheckBox(this);
+        fa.setText("Flash Attention");
+        fa.setChecked(flashAttn);
+        l.addView(fa);
+
+        CheckBox kqv = new CheckBox(this);
+        kqv.setText("Offload KV cache to accelerator");
+        kqv.setChecked(offloadKqv);
+        l.addView(kqv);
+
+        CheckBox vfp16 = new CheckBox(this);
+        vfp16.setText("Vulkan FP16 (experimental)");
+        vfp16.setChecked(vkFp16);
+        l.addView(vfp16);
+
+        CheckBox think = new CheckBox(this);
+        think.setText("Thinking trace (<think>)");
+        think.setChecked(thinking);
+        l.addView(think);
+
+        CheckBox spk = new CheckBox(this);
+        spk.setText("Speak replies aloud on voice prompts (TTS)");
+        spk.setChecked(speakReplies);
+        l.addView(spk);
+
+        CheckBox xbridge = new CheckBox(this);
+        xbridge.setText("DSP wake bridge (XiaoAI → Orbit)");
+        xbridge.setChecked(xiaoaiBridge);
+        l.addView(xbridge);
+
+        gap(l, 10);
+        LinearLayout toolsRow = line(true);
+        toolsRow.addView(chip("AGENT.md", cSecondaryContainer, cOnPrimaryContainer, 0, this::showAgentMd));
+        gap(toolsRow, 8);
+        toolsRow.addView(chip("Log", cSurfaceContainer, cOnSurface, cOutline, this::showLog));
+        l.addView(toolsRow);
+        gap(l, 12);
+        l.addView(text(prefs.getString("scores", "No speed tests yet"), 12, cOnSurfaceVar, false));
+
+        ScrollView s = new ScrollView(this);
+        s.addView(l);
+        new AlertDialog.Builder(this)
+            .setTitle("Orbit Settings  ·  v1.1")
+            .setView(s)
+            .setPositiveButton("Apply", (a, b) -> {
+                routeMode = rm.getSelectedItemPosition();
+                cloudUrl = cu.getText().toString().trim();
+                if (cloudUrl.isEmpty()) cloudUrl = "https://openrouter.ai/api/v1";
+                cloudKey = ck.getText().toString().trim();
+                cloudModel = cm.getText().toString().trim();
+                if (cloudModel.isEmpty()) cloudModel = "google/gemini-2.5-flash";
+                mode = d.getSelectedItemPosition();
+                gpuLayers = layerValues[ng.getSelectedItemPosition()];
+                threads = Integer.parseInt("" + t.getSelectedItem());
+                window = Integer.parseInt("" + c.getSelectedItem());
+                limit = Integer.parseInt("" + n.getSelectedItem());
+                kvQ8 = kv.getSelectedItemPosition() == 1;
+                flashAttn = fa.isChecked();
+                offloadKqv = kqv.isChecked();
+                vkFp16 = vfp16.isChecked();
+                thinking = think.isChecked();
+                speakReplies = spk.isChecked();
+                xiaoaiBridge = xbridge.isChecked();
+                crashedMode = "";
+                prefs.edit()
+                    .putInt("route", routeMode)
+                    .putString("cloud_url", cloudUrl)
+                    .putString("cloud_key", cloudKey)
+                    .putString("cloud_model", cloudModel)
+                    .putInt("mode", mode)
+                    .putInt("ngl", gpuLayers)
+                    .putInt("threads", threads)
+                    .putInt("ctx", window)
+                    .putInt("limit", limit)
+                    .putBoolean("kvq8", kvQ8)
+                    .putBoolean("fa", flashAttn)
+                    .putBoolean("kqv", offloadKqv)
+                    .putBoolean("vkfp16", vkFp16)
+                    .putBoolean("think", thinking)
+                    .putBoolean("tts", speakReplies)
+                    .putBoolean("xiaoai_bridge", xiaoaiBridge)
+                    .apply();
+                refreshChrome();
+                if (turns.isEmpty()) reset();
+            })
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Test", (a, b) -> {
+                ((AlertDialog) a).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                start(true);
+            })
+            .show();
+    }
+
+    TextView userBubble(String msg) {
+        gap(chat, 14);
+        TextView t = text(msg, 15, cOnPrimaryContainer, false);
+        t.setTextIsSelectable(true);
+        t.setBackground(bubbleShape(cPrimaryContainer, 0, true));
+        t.setPadding(dp(16), dp(11), dp(16), dp(11));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.gravity = Gravity.END;
+        lp.leftMargin = dp(44);
+        chat.addView(t, lp);
+        return t;
+    }
+
+    TextView assistantBubble(String metaLabel, String initialMsg) {
+        gap(chat, 10);
+        LinearLayout card = line(false);
+        card.setBackground(bubbleShape(cCard, cOutline, false));
+        card.setPadding(dp(16), dp(12), dp(16), dp(12));
+        card.setElevation(dp(1));
+        answerMeta = text(metaLabel, 11, cPrimary, true);
+        card.addView(answerMeta);
+        gap(card, 4);
+        TextView body = text(initialMsg, 15, cOnSurface, false);
+        body.setTextIsSelectable(true);
+        card.addView(body);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.rightMargin = dp(16);
+        chat.addView(card, lp);
+        return body;
+    }
+
+    String speed() {
+        if (activeCloud) return String.format(Locale.US, "Cloud (%s) · %.1f tok/s", shortCloudModel(), rate);
+        return String.format(Locale.US, "Local %s · %.2f tok/s (pp %.1f)", modes[mode], rate, ppRate);
+    }
+
+    public void piece(byte[] bytes, int count, float r, float pp) {
+        output.write(bytes, 0, bytes.length);
+        tokens = count;
+        rate = r;
+        ppRate = pp;
+        long now = SystemClock.elapsedRealtime();
+        if (now - last < 70) return;
+        last = now;
+        String partial = new String(output.toByteArray(), UTF_8), stats = speed();
+        runOnUiThread(() -> {
+            boolean follow = !scroll.canScrollVertically(1);
+            answer.setText(partial);
+            if (answerMeta != null) answerMeta.setText(stats);
+            status.setText(stats);
+            if (follow) bottom();
+        });
+    }
+
+    void showAbilities() {
+        List<AbilityEngine.Ability> list = AbilityEngine.loadAll(this);
+        LinearLayout l = line(false);
+        l.setPadding(dp(20), dp(12), dp(20), dp(12));
+        l.addView(text("Built-in tools: play_music, media_control, set_volume, set_timer, set_alarm, navigate, open_app, flashlight, send_sms, call, web_search, calendar_event.", 12, cOnSurfaceVar, false));
+        gap(l, 12);
+        if (list.isEmpty()) {
+            l.addView(text("No custom Tasker/AutoInput abilities yet.\nAsk Orbit to create one — it reads AGENT.md and builds a reusable Tasker task automatically.", 14, cOnSurface, false));
+        } else {
+            for (AbilityEngine.Ability a : list) {
+                LinearLayout card = line(false);
+                card.setBackground(shape(cSurfaceContainer, cOutline, 16, false));
+                card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                card.addView(text(a.name + "  (" + a.kind + ")", 15, cOnSurface, true));
+                if (!a.description.isEmpty()) card.addView(text(a.description, 13, cOnSurfaceVar, false));
+                gap(card, 8);
+                LinearLayout acts = line(true);
+                acts.addView(chip("Run", cPrimaryContainer, cOnPrimaryContainer, 0, () -> note(AbilityEngine.execute(this, a, "", ""))));
+                if ("tasker_xml".equals(a.kind)) {
+                    gap(acts, 6);
+                    acts.addView(chip("Import Tasker", cCard, cOnSurface, cOutline, () -> note(AbilityEngine.importToTasker(this, a))));
+                }
+                gap(acts, 6);
+                acts.addView(chip("Delete", cErrorBg, cOnError, 0, () -> {
+                    AbilityEngine.remove(this, a.name);
+                    note("Deleted " + a.name);
+                }));
+                card.addView(acts);
+                l.addView(card, -1, -2);
+                gap(l, 10);
+            }
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(l);
+        new AlertDialog.Builder(this)
+            .setTitle("Phone Control & Abilities (" + list.size() + ")")
+            .setView(sv)
+            .setNeutralButton("Edit AGENT.md", (a, b) -> showAgentMd())
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    void renderAbilityCard(AbilityEngine.ParsedAction pa) {
+        if (pa == null) return;
+        if (pa.toolResult != null && !pa.toolResult.isEmpty()) {
+            TextView badge = text("⚡ " + pa.toolResult, 13, cOnPrimaryContainer, true);
+            badge.setBackground(shape(cSecondaryContainer, cOutline, 14, false));
+            badge.setPadding(dp(12), dp(8), dp(12), dp(8));
+            gap(chat, 6);
+            chat.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+        }
+        if (pa.created != null) {
+            AbilityEngine.Ability a = pa.created;
+            LinearLayout card = line(false);
+            card.setBackground(shape(cSecondaryContainer, cOutline, 16, false));
+            card.setPadding(dp(14), dp(12), dp(14), dp(12));
+            card.addView(text("Ability saved to AGENT.md: " + a.name + " (" + a.kind + ")", 14, cOnPrimaryContainer, true));
+            if (!a.description.isEmpty()) card.addView(text(a.description, 13, cOnSurfaceVar, false));
+            gap(card, 8);
+            LinearLayout row = line(true);
+            if ("tasker_xml".equals(a.kind)) {
+                row.addView(chip("Import to Tasker", cPrimary, cOnPrimary, 0, () -> note(AbilityEngine.importToTasker(this, a))));
+                gap(row, 8);
+            }
+            row.addView(chip("Run now ▶", cCard, cOnSurface, cOutline, () -> note(AbilityEngine.execute(this, a, "", ""))));
+            card.addView(row);
+            gap(chat, 8);
+            chat.addView(card, -1, -2);
+        }
+        if (pa.runName != null && !pa.runName.isEmpty()) {
+            AbilityEngine.Ability target = AbilityEngine.find(this, pa.runName);
+            if (target != null) {
+                String res = AbilityEngine.execute(this, target, pa.par1, pa.par2);
+                TextView badge = text("⚡ " + res, 13, cOnPrimaryContainer, true);
+                badge.setBackground(shape(cSecondaryContainer, cOutline, 14, false));
+                badge.setPadding(dp(12), dp(8), dp(12), dp(8));
+                gap(chat, 6);
+                chat.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+            } else {
+                note("Ability not found: " + pa.runName);
+            }
+        }
+    }
+
+    void start(boolean test) {
+        startWithPrompt(test, null, false);
+    }
+
+    void startWithPrompt(boolean test, String overridePrompt, boolean forceCloud) {
+        if (busy) return;
+        String rawQ = test ? "List the integers from 1 to 100 in order, separated by commas."
+                           : (overridePrompt != null ? overridePrompt : input.getText().toString().trim());
+        if (rawQ.isEmpty()) return;
+
+        boolean useCloud = false;
+        if (!test) {
+            if (forceCloud) useCloud = hasCloud();
+            else if (routeMode == 2) useCloud = true;
+            else if (routeMode == 0) useCloud = CloudClient.shouldUseCloud(rawQ, !path.isEmpty(), hasCloud());
+        }
+
+        if (!useCloud && path.isEmpty()) {
+            if (hasCloud()) useCloud = true;
+            else { pick(); return; }
+        }
+        if (useCloud && !hasCloud()) {
+            note("Set your OpenRouter / OpenAI API key in Tune first");
+            tune();
+            return;
+        }
+
+        String q = test ? rawQ : CloudClient.stripRoutePrefix(rawQ);
+        if (!test && overridePrompt == null) input.setText("");
+        boolean shouldSpeak = !test && voiceTurn && speakReplies;
+        voiceTurn = false;
+        if (tts != null) tts.stop();
+        if (turns.isEmpty() && history.isEmpty()) chat.removeAllViews();
+        crashedMode = "";
+
+        activeCloud = useCloud;
+        userBubble(test ? "Speed test · " + profile() : (forceCloud ? "↗ Cloud: " + q : q));
+        answer = assistantBubble(
+            useCloud ? ("Cloud · " + shortCloudModel()) : ("Local · " + modes[mode]),
+            useCloud ? "Thinking in Cloud…" : "Preparing model…"
+        );
+        bottom();
+        stopped = false;
+        cloudCancel.set(false);
+        lock(true);
+        status.setText(useCloud ? ("Cloud · " + shortCloudModel()) : profile());
+        rate = 0;
+        ppRate = 0;
+        tokens = 0;
+        output.reset();
+
+        if (useCloud) {
+            List<CloudClient.Turn> reqTurns = new ArrayList<>();
+            reqTurns.add(new CloudClient.Turn("system", AbilityEngine.systemPrompt(this, false)));
+            reqTurns.addAll(turns);
+            reqTurns.add(new CloudClient.Turn("user", q));
+            StringBuilder cloudOut = new StringBuilder();
+            worker.execute(() -> {
+                String err = CloudClient.streamChat(cloudUrl, cloudKey, cloudModel, reqTurns, limit, cloudCancel, (piece, count, r) -> {
+                    cloudOut.append(piece);
+                    tokens = count;
+                    rate = r;
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - last < 60) return;
+                    last = now;
+                    String partial = cloudOut.toString(), stats = speed();
+                    runOnUiThread(() -> {
+                        boolean follow = !scroll.canScrollVertically(1);
+                        answer.setText(partial);
+                        if (answerMeta != null) answerMeta.setText(stats);
+                        status.setText(stats);
+                        if (follow) bottom();
+                    });
+                });
+                String reply = cloudOut.toString();
+                AbilityEngine.ParsedAction pa = !reply.isEmpty() ? AbilityEngine.parseAndSave(this, reply) : null;
+                String clean = !reply.isEmpty() ? AbilityEngine.stripBlocks(reply) : "";
+                runOnUiThread(() -> {
+                    lock(false);
+                    String st = err.isEmpty() ? speed() : err;
+                    status.setText(st);
+                    if (answerMeta != null) answerMeta.setText(st);
+                    String disp = clean.isEmpty() ? (reply.isEmpty() ? (err.isEmpty() ? "Done" : err) : reply) : clean;
+                    answer.setText(renderMarkdown(disp));
+                    if (!reply.isEmpty()) {
+                        turns.add(new CloudClient.Turn("user", q));
+                        turns.add(new CloudClient.Turn("assistant", reply));
+                        history += "<|im_start|>user\n" + q + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" + reply + "<|im_end|>\n";
+                        renderAbilityCard(pa);
+                        if (shouldSpeak && ttsReady && tts != null) {
+                            String spoken = disp.replaceAll("(?s)<think>.*?</think>", "").trim();
+                            if (!spoken.isEmpty()) tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
+                        }
+                    }
+                    bottom();
+                });
+            });
+            return;
+        }
+
+        String sysHdr = (!test && history.isEmpty())
+            ? ("<|im_start|>system\n" + AbilityEngine.systemPrompt(this, true) + "<|im_end|>\n")
+            : "";
+        String prompt = (test ? "" : (sysHdr + history)) + "<|im_start|>user\n" + q + "<|im_end|>\n<|im_start|>assistant\n";
+        String prefix = prompt + ((thinking && !test) ? "<think>\n" : "<think>\n\n</think>\n\n");
+        worker.execute(() -> {
+            prefs.edit().putBoolean("running", true).commit();
+            String err = runNative(
+                getApplicationInfo().nativeLibraryDir,
+                logFile().getParentFile().getAbsolutePath(),
+                path,
+                prefix.getBytes(UTF_8),
+                mode, threads, window, test ? 64 : limit,
+                gpuLayers, flashAttn, kvQ8, offloadKqv, vkFp16,
+                test
+            );
+            prefs.edit().putBoolean("running", false).commit();
+            String reply = new String(output.toByteArray(), UTF_8);
+            AbilityEngine.ParsedAction pa = (!test && !reply.isEmpty()) ? AbilityEngine.parseAndSave(this, reply) : null;
+            String clean = (!test && !reply.isEmpty()) ? AbilityEngine.stripBlocks(reply) : reply;
+            runOnUiThread(() -> {
+                lock(false);
+                String st = err.isEmpty() ? speed() : err;
+                status.setText(st);
+                if (answerMeta != null) answerMeta.setText(st);
+                String disp = clean.isEmpty() ? (reply.isEmpty() ? (err.isEmpty() ? "Done" : err) : reply) : clean;
+                answer.setText(test ? disp : renderMarkdown(disp));
+                if (!test && !reply.isEmpty()) {
+                    history = prefix + reply + "<|im_end|>\n";
+                    turns.add(new CloudClient.Turn("user", q));
+                    turns.add(new CloudClient.Turn("assistant", reply));
+                    renderAbilityCard(pa);
+                    if (hasCloud() && routeMode != 1) {
+                        TextView esc = chip("Ask Cloud (" + shortCloudModel() + ") ↗", cSurfaceContainer, cOnSurfaceVar, cOutline, () -> {
+                            if (!busy) startWithPrompt(false, q, true);
+                        });
+                        esc.setTextSize(12);
+                        esc.setMinHeight(dp(34));
+                        esc.setPadding(dp(12), dp(6), dp(12), dp(6));
+                        gap(chat, 6);
+                        chat.addView(esc, new LinearLayout.LayoutParams(-2, -2));
+                    }
+                    if (shouldSpeak && ttsReady && tts != null) {
+                        String spoken = disp.replaceAll("(?s)<think>.*?</think>", "").trim();
+                        if (!spoken.isEmpty()) tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
+                    }
+                }
+                if (test && err.isEmpty() && tokens > 1) {
+                    String prev = prefs.getString("scores", "");
+                    String score = profile() + "\n" + speed();
+                    prefs.edit().putString("scores", score + "\n" + prev.substring(0, Math.min(450, prev.length()))).apply();
+                    answer.append("\n\n" + score);
+                }
+                bottom();
+            });
+        });
+    }
+
+    @Override protected void onDestroy() {
+        if (busy) {
+            stopped = true;
+            cloudCancel.set(true);
+            stopNative();
+        }
+        if (recognizer != null) recognizer.destroy();
+        if (tts != null) tts.shutdown();
+        super.onDestroy();
+    }
+}

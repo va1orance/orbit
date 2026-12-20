@@ -1,0 +1,219 @@
+package local.orbit;
+
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+public class CloudClient {
+    public interface Callback {
+        void onToken(String piece, int count, float tokPerSec);
+    }
+
+    public static class Turn {
+        public final String role;
+        public final String content;
+        public Turn(String role, String content) {
+            this.role = role;
+            this.content = content;
+        }
+    }
+
+    private static final String[] COMPLEX_TERMS = {
+        "explain", "analyze", "analyse", "compare", "contrast", "debug", "refactor",
+        "implement", "algorithm", "architecture", "derive", "prove", "proof", "theorem",
+        "calculate", "equation", "integral", "matrix", "code", "python", "java", "c++",
+        "rust", "javascript", "typescript", "sql", "regex", "bash", "script", "error",
+        "stack trace", "exception", "crash", "optimize", "benchmark", "research",
+        "summarize", "summary", "essay", "article", "report", "strategy", "plan",
+        "pros and cons", "tradeoff", "trade-off", "why does", "how does", "step by step",
+        "in detail", "comprehensive", "thorough", "latest", "current", "news", "today",
+        "ability", "automate", "automation", "tasker", "autoinput", "macro", "workflow"
+    };
+
+    /** Returns true if the prompt should route to the cloud model in Hybrid mode. */
+    public static boolean shouldUseCloud(String prompt, boolean hasLocal, boolean hasCloud) {
+        if (!hasCloud) return false;
+        if (!hasLocal) return true;
+        String t = prompt.trim();
+        String lower = t.toLowerCase(Locale.US);
+        if (lower.startsWith("/cloud ") || lower.equals("/cloud")) return true;
+        if (lower.startsWith("/local ") || lower.equals("/local")) return false;
+        // Code blocks, URLs, or multi-line structured prompts -> Cloud
+        if (t.contains("```") || t.contains("http://") || t.contains("https://") || t.contains("\n")) return true;
+        // Longer / multi-sentence prompts -> Cloud
+        String[] words = t.split("\\s+");
+        if (t.length() > 140 || words.length > 24) return true;
+        // Complex reasoning / coding / analytical keywords -> Cloud
+        for (String kw : COMPLEX_TERMS) {
+            if (lower.contains(kw)) return true;
+        }
+        return false;
+    }
+
+    public static String stripRoutePrefix(String prompt) {
+        String t = prompt.trim();
+        String lower = t.toLowerCase(Locale.US);
+        if (lower.startsWith("/cloud ")) return t.substring(7).trim();
+        if (lower.startsWith("/local ")) return t.substring(7).trim();
+        return t;
+    }
+
+    private static String jsonEscape(String s) {
+        StringBuilder sb = new StringBuilder(s.length() + 16);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) sb.append(String.format(Locale.US, "\\u%04x", (int) c));
+                    else sb.append(c);
+            }
+        }
+        sb.append('"');
+        return sb.toString();
+    }
+
+    /** Extract delta.content from an OpenAI SSE JSON chunk without external JSON deps. */
+    private static String extractDeltaContent(String json) {
+        int deltaIdx = json.indexOf("\"delta\"");
+        if (deltaIdx < 0) {
+            // Fallback for non-streaming response: message.content
+            deltaIdx = json.indexOf("\"message\"");
+            if (deltaIdx < 0) return null;
+        }
+        int keyIdx = json.indexOf("\"content\"", deltaIdx);
+        if (keyIdx < 0) return null;
+        int colon = json.indexOf(':', keyIdx + 9);
+        if (colon < 0) return null;
+        int i = colon + 1;
+        while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
+        if (i >= json.length() || json.charAt(i) != '"') return null; // null or missing
+        i++;
+        StringBuilder out = new StringBuilder();
+        while (i < json.length()) {
+            char c = json.charAt(i++);
+            if (c == '"') break;
+            if (c == '\\' && i < json.length()) {
+                char esc = json.charAt(i++);
+                switch (esc) {
+                    case '"': out.append('"'); break;
+                    case '\\': out.append('\\'); break;
+                    case '/': out.append('/'); break;
+                    case 'b': out.append('\b'); break;
+                    case 'f': out.append('\f'); break;
+                    case 'n': out.append('\n'); break;
+                    case 'r': out.append('\r'); break;
+                    case 't': out.append('\t'); break;
+                    case 'u':
+                        if (i + 4 <= json.length()) {
+                            try {
+                                out.append((char) Integer.parseInt(json.substring(i, i + 4), 16));
+                                i += 4;
+                            } catch (Exception ignored) {}
+                        }
+                        break;
+                    default: out.append(esc);
+                }
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    public static String streamChat(
+            String baseUrl,
+            String apiKey,
+            String modelId,
+            List<Turn> history,
+            int maxTokens,
+            AtomicBoolean cancelled,
+            Callback cb) {
+        HttpURLConnection conn = null;
+        try {
+            String urlStr = baseUrl.trim();
+            while (urlStr.endsWith("/")) urlStr = urlStr.substring(0, urlStr.length() - 1);
+            if (!urlStr.endsWith("/chat/completions")) urlStr = urlStr + "/chat/completions";
+
+            StringBuilder body = new StringBuilder();
+            body.append("{\"model\":").append(jsonEscape(modelId.trim()));
+            body.append(",\"stream\":true");
+            body.append(",\"max_tokens\":").append(maxTokens);
+            body.append(",\"messages\":[");
+            for (int i = 0; i < history.size(); i++) {
+                Turn t = history.get(i);
+                if (i > 0) body.append(',');
+                body.append("{\"role\":").append(jsonEscape(t.role))
+                    .append(",\"content\":").append(jsonEscape(t.content)).append('}');
+            }
+            body.append("]}");
+
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(60000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Accept", "text/event-stream");
+            if (apiKey != null && !apiKey.trim().isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
+            }
+            conn.setRequestProperty("HTTP-Referer", "https://orbit.local");
+            conn.setRequestProperty("X-Title", "Orbit Android");
+
+            byte[] payload = body.toString().getBytes(UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                InputStream err = conn.getErrorStream();
+                String detail = "";
+                if (err != null) {
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(err, UTF_8))) {
+                        StringBuilder sb = new StringBuilder();
+                        String line;
+                        while ((line = br.readLine()) != null && sb.length() < 400) sb.append(line);
+                        detail = sb.toString();
+                    }
+                }
+                return "Cloud HTTP " + code + (detail.isEmpty() ? "" : ": " + detail);
+            }
+
+            long startNs = System.nanoTime();
+            int chunks = 0;
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (cancelled.get()) return "Stopped";
+                    if (!line.startsWith("data:")) continue;
+                    String data = line.substring(5).trim();
+                    if (data.equals("[DONE]")) break;
+                    String piece = extractDeltaContent(data);
+                    if (piece != null && !piece.isEmpty()) {
+                        chunks++;
+                        float sec = Math.max(0.001f, (System.nanoTime() - startNs) / 1e9f);
+                        cb.onToken(piece, chunks, chunks / sec);
+                    }
+                }
+            }
+            return cancelled.get() ? "Stopped" : "";
+        } catch (Exception ex) {
+            if (cancelled.get()) return "Stopped";
+            return "Cloud error: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+}

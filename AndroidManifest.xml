@@ -1,0 +1,32 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.orbit" android:versionCode="15" android:versionName="1.1">
+<uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35"/>
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+<uses-permission android:name="android.permission.RECORD_AUDIO"/>
+<uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+<uses-permission android:name="net.dinglisch.android.tasker.PERMISSION_RUN_TASKS"/>
+<queries>
+<intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+<intent><action android:name="android.speech.RecognitionService"/></intent>
+<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+</queries>
+<application android:label="Orbit" android:theme="@android:style/Theme.DeviceDefault.DayNight" android:icon="@drawable/orbit" android:allowBackup="false" android:extractNativeLibs="true">
+<uses-native-library android:name="libOpenCL.so" android:required="false"/>
+<uses-native-library android:name="libcdsprpc.so" android:required="false"/>
+<activity android:name=".Main" android:launchMode="singleTop" android:showWhenLocked="true" android:turnScreenOn="true" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" android:exported="true">
+<intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+<intent-filter><action android:name="android.intent.action.ASSIST"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
+</activity>
+<service android:name=".OrbitAssistService" android:label="Orbit" android:permission="android.permission.BIND_VOICE_INTERACTION" android:exported="true">
+<meta-data android:name="android.voice_interaction" android:resource="@xml/assist_service"/>
+<intent-filter><action android:name="android.service.voice.VoiceInteractionService"/></intent-filter>
+</service>
+<service android:name=".OrbitAssistSessionService" android:permission="android.permission.BIND_VOICE_INTERACTION" android:exported="false"/>
+<service android:name=".OrbitRecognitionService" android:exported="true">
+<intent-filter><action android:name="android.speech.RecognitionService"/></intent-filter>
+</service>
+<service android:name=".OrbitWakeBridge" android:label="Orbit DSP Wake Bridge" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+<meta-data android:name="android.accessibilityservice" android:resource="@xml/wake_bridge"/>
+<intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+</service>
+</application></manifest>
