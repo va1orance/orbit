@@ -288,14 +288,10 @@ extern "C" JNIEXPORT jstring JNICALL Java_local_orbit_Main_runNative(
         cp.n_threads_batch = threads;
         cp.offload_kqv = (mode == 2) ? true : ((mode != 0) && offloadKqv);
         cp.op_offload = (mode != 0) && (gpuLayers != 0);
-        // Never leave flash_attn_type at AUTO on Vulkan/Hexagon (Adreno Vulkan FA crashes).
-        // For OpenCL, keep AUTO when FA checkbox is off (matches working v0.1 behavior).
+        // Never leave flash_attn_type at AUTO on Vulkan/Hexagon/OpenCL:
+        // Adreno OpenCL FA=AUTO cuts Ternary-Bonsai-2-9B from 12.33 -> 6.91 tok/s; DISABLED is +78% faster.
         bool use_fa = flashAttn || (kvQ8 && mode == 0);
-        if (mode == 2 && !flashAttn) {
-            cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
-        } else {
-            cp.flash_attn_type = use_fa ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
-        }
+        cp.flash_attn_type = use_fa ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
         if (kvQ8) {
             cp.type_k = GGML_TYPE_Q8_0;
             cp.type_v = use_fa ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
