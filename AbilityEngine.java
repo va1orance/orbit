@@ -157,7 +157,7 @@ public class AbilityEngine {
         md.append("## Built-in Phone Control Tools (`[[TOOL]]...[[/TOOL]]`)\n");
         md.append("Invoke any built-in tool directly by outputting:\n");
         md.append("```json\n[[TOOL]]\n{\"tool\":\"<name>\", ...args}\n[[/TOOL]]\n```\n");
-        md.append("- `play_music`: `{\"tool\":\"play_music\",\"query\":\"song or artist\"}` (plays via Spotify/media search; empty query resumes/toggles playback)\n");
+        md.append("- `play_music`: `{\"tool\":\"play_music\",\"query\":\"specific song or artist\"}` (ONLY for a specific song/artist; for playlists/Liked Songs/library, navigate Spotify UI via `open_app` + `[[CONTINUE]]` + `ui_click`!)\n");
         md.append("- `media_control`: `{\"tool\":\"media_control\",\"cmd\":\"play|pause|toggle|next|previous\"}`\n");
         md.append("- `set_volume`: `{\"tool\":\"set_volume\",\"level\":50}` (0-100, or `\"cmd\":\"up|down|mute\"`)\n");
         md.append("- `set_timer`: `{\"tool\":\"set_timer\",\"seconds\":300,\"label\":\"Pasta\"}`\n");
@@ -174,6 +174,7 @@ public class AbilityEngine {
         md.append("- `ui_swipe`: `{\"tool\":\"ui_swipe\",\"direction\":\"up|down|left|right\"}` (scrolls or swipes the screen)\n");
         md.append("- `ui_global`: `{\"tool\":\"ui_global\",\"action\":\"home|back|recents|notifications|quick_settings|lock_screen|screenshot\"}`\n");
         md.append("- `wait`: `{\"tool\":\"wait\",\"ms\":800}` (pauses briefly for an app/UI to load)\n");
+        md.append("- `list_apps`: `{\"tool\":\"list_apps\",\"filter\":\"optional\"}` (lists installed apps on this phone)\n");
         md.append("- `read_screen`: `{\"tool\":\"read_screen\"}` (reads visible buttons & text on screen)\n\n");
 
         md.append("## Multi-Step Agent Execution (ReAct Loop — up to 6 steps)\n");
@@ -230,13 +231,26 @@ public class AbilityEngine {
         }
         // Compact prompt with 1-shot example for fast on-device micro-models (4/4 tool-calling on LFM3-1.7B & Qwen3.5-2B)
         StringBuilder sb = new StringBuilder();
-        sb.append("You are Orbit, an Android voice assistant with real multi-step phone control. ALWAYS call tool(s) using [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]] when asked to control the phone. Emit multiple [[TOOL]] blocks for compound commands, or append [[CONTINUE]] after opening an app/UI step to see the screen and continue.\n")
-          .append("Tools: play_music(query), media_control(cmd:play|pause|toggle|next|previous), set_volume(level|cmd), ")
-          .append("set_timer(seconds,label), set_alarm(hour,minute,label), navigate(maps_address), open_app(app_name), ")
+        sb.append("You are Orbit, an Android voice assistant with real multi-step phone control. ALWAYS call tool(s) using [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]]. Emit multiple [[TOOL]] blocks for compound commands, or append [[CONTINUE]] after opening an app/UI action to inspect the live screen and take the next step.\n")
+          .append("IMPORTANT: Only use play_music(query) for a specific song/artist name. For playlists, Liked Songs, or in-app actions, ALWAYS open the app with open_app + [[CONTINUE]] and navigate the real UI with ui_click.\n")
+          .append("Tools: play_music(song_or_artist), media_control(cmd:play|pause|toggle|next|previous), set_volume(level|cmd), ")
+          .append("set_timer(seconds,label), set_alarm(hour,minute,label), navigate(maps_address), open_app(app_name), list_apps(filter), ")
           .append("flashlight(state:on|off|toggle), send_sms(to,body), call(number), web_search(query), calendar_event(title,description), ")
-          .append("ui_click(text|id), ui_type(text,target), ui_swipe(direction), ui_global(action), wait(ms), read_screen().\n")
-          .append("Examples:\nUser: Set a 2 minute timer\nAssistant: [[TOOL]]{\"tool\":\"set_timer\",\"seconds\":120,\"label\":\"Timer\"}[[/TOOL]] Timer set for 2 minutes.\n")
-          .append("User: Open Settings and tap Wi-Fi\nAssistant: [[TOOL]]{\"tool\":\"open_app\",\"app\":\"Settings\"}[[/TOOL]] [[CONTINUE]]\n");
+          .append("ui_click(text|id), ui_type(text,target), ui_swipe(direction), ui_global(action), wait(ms), read_screen().\n");
+        // Include key installed apps so the local model knows what is actually on the phone
+        Map<String, String> apps = installedApps(ctx);
+        if (!apps.isEmpty()) {
+            sb.append("Installed apps: ");
+            int n = 0;
+            for (String appName : apps.keySet()) {
+                if (n > 0) sb.append(", ");
+                sb.append(appName);
+                if (++n >= 28) break;
+            }
+            sb.append(".\n");
+        }
+        sb.append("Examples:\nUser: Set a 2 minute timer\nAssistant: [[TOOL]]{\"tool\":\"set_timer\",\"seconds\":120,\"label\":\"Timer\"}[[/TOOL]] Timer set for 2 minutes.\n")
+          .append("User: Play a song from my liked songs in Spotify\nAssistant: [[TOOL]]{\"tool\":\"open_app\",\"app\":\"Spotify\"}[[/TOOL]] [[CONTINUE]]\n");
         List<Ability> list = loadAll(ctx);
         if (!list.isEmpty()) {
             sb.append("Saved abilities ([[RUN_ABILITY]]{\"name\":\"...\"}[[/RUN_ABILITY]]): ");
@@ -346,8 +360,8 @@ public class AbilityEngine {
         if (calledReadScreen || wantsContinue) {
             res.needsFollowUp = true;
             if (touchedUi && !calledReadScreen && OrbitAutomationService.isRunning()) {
-                try { Thread.sleep(650); } catch (InterruptedException ignored) {}
-                obs.append("\n[Live Screen]\n").append(OrbitAutomationService.readScreen(35)).append("\n");
+                try { Thread.sleep(1150); } catch (InterruptedException ignored) {}
+                obs.append("\n[Live Screen]\n").append(OrbitAutomationService.readScreen(50)).append("\n");
             }
             res.observation = obs.toString().trim();
         }
@@ -386,6 +400,24 @@ public class AbilityEngine {
                 case "play_song": {
                     String q = args.optString("query", args.optString("song", "")).trim();
                     if (q.isEmpty()) return dispatchMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Toggled music playback");
+                    String low = q.toLowerCase(Locale.US);
+                    if (low.contains("liked") || low.contains("likes") || low.contains("favorite")) {
+                        // Never search Spotify for a track literally named "liked songs" — open Liked Songs directly!
+                        Intent li = new Intent(Intent.ACTION_VIEW, Uri.parse("spotify:collection:tracks"));
+                        li.setPackage("com.spotify.music");
+                        li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        try {
+                            ctx.startActivity(li);
+                            if (OrbitAutomationService.isRunning()) {
+                                Thread.sleep(1200);
+                                OrbitAutomationService.clickMatch("Play", false, 2500);
+                            }
+                            return "Opened Spotify Liked Songs & tapped Play";
+                        } catch (Exception ignored) {
+                            openApp(ctx, "Spotify");
+                            return "Opened Spotify (navigate to Your Library -> Liked Songs)";
+                        }
+                    }
                     Intent i = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
                     i.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
                     i.putExtra(SearchManager.QUERY, q);
@@ -535,8 +567,20 @@ public class AbilityEngine {
                     String act = args.optString("action", "home");
                     return OrbitAutomationService.performGlobal(act) ? ("Ran global: " + act) : ("Unknown global action: " + act);
                 }
+                case "list_apps": {
+                    String f = args.optString("filter", "").trim().toLowerCase(Locale.US);
+                    StringBuilder sb = new StringBuilder();
+                    int cnt = 0;
+                    for (Map.Entry<String, String> e : installedApps(ctx).entrySet()) {
+                        if (!f.isEmpty() && !e.getKey().toLowerCase(Locale.US).contains(f) && !e.getValue().toLowerCase(Locale.US).contains(f)) continue;
+                        if (cnt > 0) sb.append(", ");
+                        sb.append(e.getKey());
+                        if (++cnt >= 40) break;
+                    }
+                    return cnt == 0 ? "No matching apps found" : ("Installed apps: " + sb);
+                }
                 case "read_screen": {
-                    return OrbitAutomationService.readScreen(35);
+                    return OrbitAutomationService.readScreen(50);
                 }
                 default:
                     return "Unknown built-in tool: " + tool;

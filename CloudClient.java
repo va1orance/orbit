@@ -4,6 +4,7 @@ import java.io.*;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 public class CloudClient {
@@ -30,7 +31,8 @@ public class CloudClient {
         "pros and cons", "tradeoff", "trade-off", "why does", "how does", "step by step",
         "in detail", "comprehensive", "thorough", "latest", "current", "news", "today",
         "ability", "automate", "automation", "macro", "workflow",
-        "and then", "then tap", "then click", "then type", "then scroll", "on my screen", "check my screen"
+        "and then", "then tap", "then click", "then type", "then scroll", "on my screen", "check my screen",
+        "likes list", "liked songs", "playlist", "from my "
     };
 
     /** Returns true if the prompt should route to the cloud model in Hybrid mode. */
@@ -83,52 +85,32 @@ public class CloudClient {
         return sb.toString();
     }
 
-    /** Extract delta.content from an OpenAI SSE JSON chunk without external JSON deps. */
-    private static String extractDeltaContent(String json) {
-        int deltaIdx = json.indexOf("\"delta\"");
-        if (deltaIdx < 0) {
-            // Fallback for non-streaming response: message.content
-            deltaIdx = json.indexOf("\"message\"");
-            if (deltaIdx < 0) return null;
-        }
-        int keyIdx = json.indexOf("\"content\"", deltaIdx);
-        if (keyIdx < 0) return null;
-        int colon = json.indexOf(':', keyIdx + 9);
-        if (colon < 0) return null;
-        int i = colon + 1;
-        while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
-        if (i >= json.length() || json.charAt(i) != '"') return null; // null or missing
-        i++;
-        StringBuilder out = new StringBuilder();
-        while (i < json.length()) {
-            char c = json.charAt(i++);
-            if (c == '"') break;
-            if (c == '\\' && i < json.length()) {
-                char esc = json.charAt(i++);
-                switch (esc) {
-                    case '"': out.append('"'); break;
-                    case '\\': out.append('\\'); break;
-                    case '/': out.append('/'); break;
-                    case 'b': out.append('\b'); break;
-                    case 'f': out.append('\f'); break;
-                    case 'n': out.append('\n'); break;
-                    case 'r': out.append('\r'); break;
-                    case 't': out.append('\t'); break;
-                    case 'u':
-                        if (i + 4 <= json.length()) {
-                            try {
-                                out.append((char) Integer.parseInt(json.substring(i, i + 4), 16));
-                                i += 4;
-                            } catch (Exception ignored) {}
-                        }
-                        break;
-                    default: out.append(esc);
-                }
-            } else {
-                out.append(c);
+    /** Parse OpenAI / OpenRouter SSE JSON chunk cleanly using org.json. */
+    private static String[] parseSseChunk(String json) {
+        // Returns [content, reasoning, finishReason]
+        String[] out = new String[]{null, null, null};
+        try {
+            JSONObject root = new JSONObject(json);
+            JSONArray choices = root.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) return out;
+            JSONObject c0 = choices.getJSONObject(0);
+            if (!c0.isNull("finish_reason")) out[2] = c0.optString("finish_reason", null);
+            JSONObject delta = c0.optJSONObject("delta");
+            if (delta == null) delta = c0.optJSONObject("message");
+            if (delta == null) return out;
+            if (!delta.isNull("content")) {
+                String c = delta.optString("content", "");
+                if (!c.isEmpty()) out[0] = c;
             }
-        }
-        return out.toString();
+            if (!delta.isNull("reasoning")) {
+                String r = delta.optString("reasoning", "");
+                if (!r.isEmpty()) out[1] = r;
+            } else if (!delta.isNull("reasoning_content")) {
+                String r = delta.optString("reasoning_content", "");
+                if (!r.isEmpty()) out[1] = r;
+            }
+        } catch (Exception ignored) {}
+        return out;
     }
 
     public static String streamChat(
@@ -145,10 +127,11 @@ public class CloudClient {
             while (urlStr.endsWith("/")) urlStr = urlStr.substring(0, urlStr.length() - 1);
             if (!urlStr.endsWith("/chat/completions")) urlStr = urlStr + "/chat/completions";
 
+            int effectiveMax = Math.max(maxTokens, 2048);
             StringBuilder body = new StringBuilder();
             body.append("{\"model\":").append(jsonEscape(modelId.trim()));
             body.append(",\"stream\":true");
-            body.append(",\"max_tokens\":").append(maxTokens);
+            body.append(",\"max_tokens\":").append(effectiveMax);
             body.append(",\"messages\":[");
             for (int i = 0; i < history.size(); i++) {
                 Turn t = history.get(i);
@@ -162,7 +145,7 @@ public class CloudClient {
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(15000);
-            conn.setReadTimeout(60000);
+            conn.setReadTimeout(90000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("Accept", "text/event-stream");
@@ -193,23 +176,44 @@ public class CloudClient {
             }
 
             long startNs = System.nanoTime();
-            int chunks = 0;
+            int chunks = 0, reasonChunks = 0;
+            String finishReason = "";
+            StringBuilder rawFallback = new StringBuilder();
             try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) {
                     if (cancelled.get()) return "Stopped";
-                    if (!line.startsWith("data:")) continue;
-                    String data = line.substring(5).trim();
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty() || trimmed.startsWith(":")) continue;
+                    if (!trimmed.startsWith("data:")) {
+                        if (rawFallback.length() < 4000) rawFallback.append(trimmed);
+                        continue;
+                    }
+                    String data = trimmed.substring(5).trim();
                     if (data.equals("[DONE]")) break;
-                    String piece = extractDeltaContent(data);
-                    if (piece != null && !piece.isEmpty()) {
+                    String[] parsed = parseSseChunk(data);
+                    if (parsed[2] != null) finishReason = parsed[2];
+                    if (parsed[1] != null) reasonChunks++;
+                    if (parsed[0] != null) {
                         chunks++;
                         float sec = Math.max(0.001f, (System.nanoTime() - startNs) / 1e9f);
-                        cb.onToken(piece, chunks, chunks / sec);
+                        cb.onToken(parsed[0], chunks, chunks / sec);
                     }
                 }
             }
-            return cancelled.get() ? "Stopped" : "";
+            if (chunks == 0 && rawFallback.length() > 0) {
+                String[] parsed = parseSseChunk(rawFallback.toString());
+                if (parsed[0] != null) {
+                    chunks++;
+                    cb.onToken(parsed[0], 1, 1f);
+                }
+            }
+            if (cancelled.get()) return "Stopped";
+            if (chunks == 0) {
+                return "Cloud returned empty content (finish=" + (finishReason.isEmpty() ? "none" : finishReason)
+                    + ", reasoning_chunks=" + reasonChunks + ")";
+            }
+            return "";
         } catch (Exception ex) {
             if (cancelled.get()) return "Stopped";
             return "Cloud error: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());

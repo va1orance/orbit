@@ -442,6 +442,17 @@ public class Main extends Activity {
 
     void handleAssistIntent(Intent intent) {
         if (intent == null) return;
+        String autoPrompt = intent.getStringExtra("orbit_prompt");
+        if (autoPrompt != null && !autoPrompt.trim().isEmpty()) {
+            boolean forceCloud = intent.getBooleanExtra("orbit_cloud", false);
+            intent.removeExtra("orbit_prompt");
+            intent.removeExtra("orbit_cloud");
+            final String fp = autoPrompt.trim();
+            root.postDelayed(() -> {
+                if (!busy) startWithPrompt(false, fp, forceCloud);
+            }, 250);
+            return;
+        }
         boolean assist = Intent.ACTION_ASSIST.equals(intent.getAction()) || intent.getBooleanExtra("orbit_voice", false);
         if (assist) {
             intent.removeExtra("orbit_voice");
@@ -562,7 +573,7 @@ public class Main extends Activity {
 
     void refreshChrome() {
         model.setText(path.isEmpty() ? "+  Import a GGUF model" : name + "   ▾");
-        routePill.setText(routeMode == 2 ? "CLOUD  ·  v1.1" : (hasCloud() && routeMode == 0 ? "HYBRID AGENT  ·  v1.1" : "ON-DEVICE AGENT  ·  v1.1"));
+        routePill.setText(routeMode == 2 ? "CLOUD  ·  v1.6" : (hasCloud() && routeMode == 0 ? "HYBRID AGENT  ·  v1.6" : "ON-DEVICE AGENT  ·  v1.6"));
         status.setText(profile());
     }
 
@@ -961,7 +972,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v1.5")
+            .setTitle("Orbit Settings  ·  v1.6")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
