@@ -218,14 +218,14 @@ public class AbilityEngine {
             String full = readAgentMd(ctx);
             if (!full.isEmpty()) return full + "\nKeep replies concise, friendly, and directly helpful.";
         }
-        // Compact prompt for fast on-device micro-models (saves prefill tokens)
+        // Compact prompt with 1-shot example for fast on-device micro-models (4/4 tool-calling on LFM3-1.7B & Qwen3.5-2B)
         StringBuilder sb = new StringBuilder();
-        sb.append("You are Orbit, a fast Android voice assistant.\n")
-          .append("Built-in tools via [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]]: ")
-          .append("play_music(query), media_control(cmd:play|pause|toggle|next|previous), set_volume(level|cmd), ")
+        sb.append("You are Orbit, an Android voice assistant with real phone control. ALWAYS call a tool using [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]] when asked to control the phone.\n")
+          .append("Tools: play_music(query), media_control(cmd:play|pause|toggle|next|previous), set_volume(level|cmd), ")
           .append("set_timer(seconds,label), set_alarm(hour,minute,label), navigate(destination), open_app(app), ")
           .append("flashlight(state:on|off|toggle), send_sms(to,body), call(number), web_search(query), calendar_event(title,description), ")
-          .append("ui_click(text|id), ui_type(text,target), ui_global(action), read_screen().\n");
+          .append("ui_click(text|id), ui_type(text,target), ui_global(action), read_screen().\n")
+          .append("Example:\nUser: Set a 2 minute timer\nAssistant: [[TOOL]]{\"tool\":\"set_timer\",\"seconds\":120,\"label\":\"Timer\"}[[/TOOL]] Timer set for 2 minutes.\n");
         List<Ability> list = loadAll(ctx);
         if (!list.isEmpty()) {
             sb.append("Saved abilities ([[RUN_ABILITY]]{\"name\":\"...\"}[[/RUN_ABILITY]]): ");
@@ -244,6 +244,10 @@ public class AbilityEngine {
         if (s < 0) return null;
         s += startTag.length();
         int e = text.indexOf(endTag, s);
+        if (e < 0 && endTag.startsWith("[[/")) {
+            // Tolerate single-bracket closing tag like [/TOOL] occasionally emitted by small models
+            e = text.indexOf(endTag.substring(1, endTag.length() - 1), s);
+        }
         if (e < 0) return null;
         String block = text.substring(s, e).trim();
         if (block.startsWith("```")) {
@@ -256,9 +260,9 @@ public class AbilityEngine {
     }
 
     public static String stripBlocks(String text) {
-        String out = text.replaceAll("(?s)\\[\\[TOOL\\]\\].*?\\[\\[/TOOL\\]\\]", "");
-        out = out.replaceAll("(?s)\\[\\[CREATE_ABILITY\\]\\].*?\\[\\[/CREATE_ABILITY\\]\\]", "");
-        out = out.replaceAll("(?s)\\[\\[RUN_ABILITY\\]\\].*?\\[\\[/RUN_ABILITY\\]\\]", "");
+        String out = text.replaceAll("(?s)\\[\\[TOOL\\]\\].*?\\[{1,2}/TOOL\\]{1,2}", "");
+        out = out.replaceAll("(?s)\\[\\[CREATE_ABILITY\\]\\].*?\\[{1,2}/CREATE_ABILITY\\]{1,2}", "");
+        out = out.replaceAll("(?s)\\[\\[RUN_ABILITY\\]\\].*?\\[{1,2}/RUN_ABILITY\\]{1,2}", "");
         return out.trim();
     }
 

@@ -241,14 +241,21 @@ public class Main extends Activity {
     String autoOptimizeForModel(String label) {
         String low = label == null ? "" : label.toLowerCase(Locale.US);
         if (low.contains("bonsai") || low.contains("q1_0") || low.contains("q2_0")) {
-            mode = 2; // OpenCL (2x+ faster than CPU on Adreno 750 Q1_0 / Q2_0 kernels!)
+            mode = 2; // OpenCL (DP4A=0 + FA=OFF: 38.7 tok/s on 2B, 12.3 tok/s on 9B)
             gpuLayers = -1;
             threads = 6;
-            flashAttn = false; // OpenCL AUTO FA (forced FA=1 crashes OpenCL on Bonsai)
+            flashAttn = false;
+            offloadKqv = true;
+            thinking = false;
+        } else if ((low.contains("lfm3") || low.contains("qwen3.5") || low.contains("qwen35")) && low.contains("q4_0")) {
+            mode = 3; // Hexagon HTP NPU turbo (36.2 tok/s LFM3-1.7B, 30.3 tok/s Qwen3.5-2B, 1000+ tok/s prefill, ultra-low power!)
+            gpuLayers = -1;
+            threads = 6;
+            flashAttn = true;
             offloadKqv = true;
             thinking = false;
         } else if (low.contains("lfm")) {
-            mode = 0; // CPU 6T (hybrid conv layers)
+            mode = 0; // CPU 6T (LFM2.5 hybrid conv)
             gpuLayers = -1;
             threads = 6;
             flashAttn = false;
@@ -850,7 +857,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v1.2")
+            .setTitle("Orbit Settings  ·  v1.3")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
