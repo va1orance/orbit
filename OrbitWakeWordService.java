@@ -142,7 +142,15 @@ public class OrbitWakeWordService extends Service {
                     rec.startRecording();
                 }
                 int n = rec.read(sbuf, 0, chunk);
-                if (n <= 0) continue;
+                if (n < 0) {
+                    Log.w("OrbitKWS", "AudioRecord read error " + n + ", recreating mic stream");
+                    try { rec.stop(); rec.release(); } catch (Exception ignored) {}
+                    rec = null;
+                    inSpeech = false;
+                    Thread.sleep(500);
+                    continue;
+                }
+                if (n == 0) continue;
 
                 float[] fbuf = new float[n];
                 double sumSq = 0;
@@ -191,7 +199,10 @@ public class OrbitWakeWordService extends Service {
 
                     boolean launchedViaAssist = OrbitAssistService.triggerAssistSession();
                     Log.i("OrbitKWS", "Launch via VoiceInteractionSession=" + launchedViaAssist);
-                    if (!launchedViaAssist) {
+                    if (launchedViaAssist) {
+                        Thread.sleep(320);
+                    }
+                    if (!launchedViaAssist || !Main.mainForeground) {
                         Intent launch = new Intent(this, Main.class);
                         launch.setAction(Intent.ACTION_ASSIST);
                         launch.putExtra("orbit_voice", true);
@@ -201,7 +212,7 @@ public class OrbitWakeWordService extends Service {
                             | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
                         try { startActivity(launch); } catch (Throwable ignored) {}
                     }
-                    Thread.sleep(5000);
+                    Thread.sleep(4800);
                     pausedForStt = false;
                 }
             }

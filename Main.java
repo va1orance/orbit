@@ -52,6 +52,7 @@ public class Main extends Activity {
     String cloudUrl = "https://openrouter.ai/api/v1", cloudKey = "", cloudModel = "google/gemini-2.5-flash";
     List<CloudClient.Turn> turns = new ArrayList<>();
     AtomicBoolean cloudCancel = new AtomicBoolean(false);
+    public static volatile boolean mainForeground = false;
     boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, localWakeWord, xiaoaiBridge, listening, voiceTurn, activeCloud, pendingVoiceLaunch;
     SpeechRecognizer recognizer;
     TextToSpeech tts;
@@ -408,7 +409,14 @@ public class Main extends Activity {
         bar.setBackground(shape(cSurfaceContainer, cOutline, 28, false));
         bar.setPadding(dp(16), dp(6), dp(6), dp(6));
         bar.setElevation(dp(3));
+        // Prevent Bitwarden / Android Autofill from hijacking focus on the composer box!
+        root.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        root.setFocusable(true);
+        root.setFocusableInTouchMode(true);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         input = new EditText(this);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setAutofillHints((String[]) null);
         input.setBackground(null);
         input.setTextColor(cOnSurface);
         input.setHintTextColor(cOnSurfaceVar);
@@ -436,6 +444,7 @@ public class Main extends Activity {
         root.addView(bar);
 
         setContentView(root);
+        root.requestFocus();
         if (!isDark) {
             getWindow().getInsetsController().setSystemBarsAppearance(
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
@@ -453,6 +462,24 @@ public class Main extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleAssistIntent(intent);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        mainForeground = true;
+        if (pendingVoiceLaunch && !busy && !listening) {
+            root.postDelayed(() -> {
+                if (pendingVoiceLaunch && !busy && !listening) {
+                    pendingVoiceLaunch = false;
+                    startVoice();
+                }
+            }, 260);
+        }
+    }
+
+    @Override protected void onPause() {
+        mainForeground = false;
+        super.onPause();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
