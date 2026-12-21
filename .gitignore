@@ -4,3 +4,5 @@ out/
 signing.p12
 .orbit-secret
 lib/arm64-v8a/*.so
+
+libs/

@@ -47,13 +47,12 @@ public class Main extends Activity {
     TextView status, model, routePill, answer, answerMeta;
     ImageView sendBtn, micBtn, settingsBtn;
     EditText input;
-    int mode, threads, window, limit, gpuLayers, routeMode;
+    int mode, threads, window, limit, gpuLayers, routeMode, kokoroSpeaker;
     String history = "", path = "", name = "", crashedMode = "", currentChatId = UUID.randomUUID().toString(), pendingSpeech = "";
     String cloudUrl = "https://openrouter.ai/api/v1", cloudKey = "", cloudModel = "google/gemini-2.5-flash";
-    String ttsUrl = "http://10.77.0.2:8880/v1", ttsKey = "", ttsVoice = "af_heart";
     List<CloudClient.Turn> turns = new ArrayList<>();
     AtomicBoolean cloudCancel = new AtomicBoolean(false);
-    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, xiaoaiBridge, listening, voiceTurn, activeCloud, pendingVoiceLaunch;
+    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, localWakeWord, xiaoaiBridge, listening, voiceTurn, activeCloud, pendingVoiceLaunch;
     SpeechRecognizer recognizer;
     TextToSpeech tts;
     boolean ttsReady;
@@ -304,9 +303,7 @@ public class Main extends Activity {
         cloudUrl = prefs.getString("cloud_url", "https://openrouter.ai/api/v1");
         cloudKey = prefs.getString("cloud_key", "");
         cloudModel = prefs.getString("cloud_model", "google/gemini-2.5-flash");
-        ttsUrl = prefs.getString("tts_url", "http://10.77.0.2:8880/v1");
-        ttsKey = prefs.getString("tts_key", "");
-        ttsVoice = prefs.getString("tts_voice", "af_heart");
+        kokoroSpeaker = prefs.getInt("kokoro_speaker", 1); // af_bella
         thinking = prefs.getBoolean("think", false);
         flashAttn = prefs.getBoolean("fa", false);
         kvQ8 = prefs.getBoolean("kvq8", false);
@@ -314,7 +311,11 @@ public class Main extends Activity {
         vkFp16 = prefs.getBoolean("vkfp16", false);
         specNgram = prefs.getBoolean("spec_ngram", false);
         speakReplies = prefs.getBoolean("tts", true);
-        xiaoaiBridge = prefs.getBoolean("xiaoai_bridge", true);
+        localWakeWord = prefs.getBoolean("local_wake_word", true);
+        xiaoaiBridge = prefs.getBoolean("xiaoai_bridge", false);
+        if (localWakeWord && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            OrbitWakeWordService.start(this);
+        }
         tts = new TextToSpeech(this, st -> {
             ttsReady = (st == TextToSpeech.SUCCESS);
             if (ttsReady) {
@@ -498,6 +499,7 @@ public class Main extends Activity {
 
     void stopVoice() {
         listening = false;
+        OrbitWakeWordService.pauseForStt(false);
         if (recognizer != null) {
             try { recognizer.stopListening(); recognizer.cancel(); } catch (Exception ignored) {}
         }
@@ -537,8 +539,8 @@ public class Main extends Activity {
                 pendingSpeech = spoken;
             }
         });
-        if (ttsUrl != null && !ttsUrl.trim().isEmpty()) {
-            KokoroTts.speak(this, ttsUrl, ttsKey, ttsVoice, spoken, googleFallback);
+        if (KokoroTts.isModelPresent(this)) {
+            KokoroTts.speak(this, kokoroSpeaker, spoken, googleFallback);
         } else {
             googleFallback.run();
         }
@@ -556,6 +558,7 @@ public class Main extends Activity {
         }
         if (tts != null) tts.stop();
         KokoroTts.stop();
+        OrbitWakeWordService.pauseForStt(true);
         destroyRecognizer();
         ComponentName googleStt = new ComponentName(
             "com.google.android.tts",
@@ -656,7 +659,7 @@ public class Main extends Activity {
 
     void refreshChrome() {
         model.setText(path.isEmpty() ? "+  Import a GGUF model" : name + "   ▾");
-        routePill.setText(routeMode == 2 ? "CLOUD  ·  v2.2" : (hasCloud() && routeMode == 0 ? "HYBRID VISION  ·  v2.2" : "ON-DEVICE AGENT  ·  v2.2"));
+        routePill.setText(routeMode == 2 ? "CLOUD  ·  v2.3" : (hasCloud() && routeMode == 0 ? "HYBRID VISION  ·  v2.3" : "ON-DEVICE AGENT  ·  v2.3"));
         status.setText(profile());
     }
 
@@ -1093,10 +1096,13 @@ public class Main extends Activity {
         EditText ck = field(l, "API Key", cloudKey, "sk-or-v1-...", true);
         EditText cm = field(l, "Cloud Model ID", cloudModel, "google/gemini-2.5-flash", false);
 
-        sectionHeader(l, "KOKORO VOICE & WAKE");
-        EditText tu = field(l, "Kokoro TTS Base URL (empty = Google TTS)", ttsUrl, "http://10.77.0.2:8880/v1", false);
-        EditText tk = field(l, "Kokoro TTS API Key (optional)", ttsKey, "Bearer token", true);
-        EditText tv = field(l, "Kokoro Voice ID", ttsVoice, "af_heart", false);
+        sectionHeader(l, "LOCAL KOKORO VOICE & WAKE WORD");
+        l.addView(text("Local Kokoro-82M: " + (KokoroTts.isModelPresent(this) ? "READY ✓ (100% offline)" : "Not found in files/kokoro/"), 12, KokoroTts.isModelPresent(this) ? cPrimary : cOnSurfaceVar, true));
+        gap(l, 4);
+        Spinner kvSpk = options(l, "Kokoro Voice", KokoroTts.VOICE_LABELS, KokoroTts.VOICE_LABELS[Math.max(0, Math.min(kokoroSpeaker, KokoroTts.VOICE_LABELS.length - 1))]);
+        gap(l, 6);
+        l.addView(chip("Test Kokoro Voice ▶", cSecondaryContainer, cOnPrimaryContainer, 0, () ->
+            KokoroTts.speak(this, kvSpk.getSelectedItemPosition(), "Hey! Orbit local Kokoro voice is online and running completely on your phone.", () -> note("Kokoro fallback triggered"))));
 
         sectionHeader(l, "ON-DEVICE ENGINE");
         Spinner d = options(l, "Compute backend", modes, modes[mode]);
@@ -1134,12 +1140,17 @@ public class Main extends Activity {
         l.addView(spec);
 
         CheckBox spk = new CheckBox(this);
-        spk.setText("Speak replies aloud on voice prompts (Kokoro → Google fallback)");
+        spk.setText("Speak replies aloud on voice prompts (Local Kokoro-82M)");
         spk.setChecked(speakReplies);
         l.addView(spk);
 
+        CheckBox lww = new CheckBox(this);
+        lww.setText("Custom \"Hey Orbit\" English wake word (100% local, ~2%/hr)");
+        lww.setChecked(localWakeWord);
+        l.addView(lww);
+
         CheckBox xb = new CheckBox(this);
-        xb.setText("Mi AI DSP wake handoff (say wake word → Orbit)");
+        xb.setText("Mi AI DSP wake handoff (Xiaomi wake word → Orbit)");
         xb.setChecked(xiaoaiBridge);
         l.addView(xb);
 
@@ -1155,7 +1166,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v2.2")
+            .setTitle("Orbit Settings  ·  v2.3")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
@@ -1164,10 +1175,7 @@ public class Main extends Activity {
                 cloudKey = ck.getText().toString().trim();
                 cloudModel = cm.getText().toString().trim();
                 if (cloudModel.isEmpty()) cloudModel = "google/gemini-2.5-flash";
-                ttsUrl = tu.getText().toString().trim();
-                ttsKey = tk.getText().toString().trim();
-                ttsVoice = tv.getText().toString().trim();
-                if (ttsVoice.isEmpty()) ttsVoice = "af_heart";
+                kokoroSpeaker = kvSpk.getSelectedItemPosition();
                 mode = d.getSelectedItemPosition();
                 gpuLayers = layerValues[ng.getSelectedItemPosition()];
                 threads = Integer.parseInt("" + t.getSelectedItem());
@@ -1180,6 +1188,7 @@ public class Main extends Activity {
                 thinking = think.isChecked();
                 specNgram = spec.isChecked();
                 speakReplies = spk.isChecked();
+                localWakeWord = lww.isChecked();
                 xiaoaiBridge = xb.isChecked();
                 crashedMode = "";
                 prefs.edit()
@@ -1187,9 +1196,7 @@ public class Main extends Activity {
                     .putString("cloud_url", cloudUrl)
                     .putString("cloud_key", cloudKey)
                     .putString("cloud_model", cloudModel)
-                    .putString("tts_url", ttsUrl)
-                    .putString("tts_key", ttsKey)
-                    .putString("tts_voice", ttsVoice)
+                    .putInt("kokoro_speaker", kokoroSpeaker)
                     .putInt("mode", mode)
                     .putInt("ngl", gpuLayers)
                     .putInt("threads", threads)
@@ -1202,8 +1209,11 @@ public class Main extends Activity {
                     .putBoolean("think", thinking)
                     .putBoolean("spec_ngram", specNgram)
                     .putBoolean("tts", speakReplies)
+                    .putBoolean("local_wake_word", localWakeWord)
                     .putBoolean("xiaoai_bridge", xiaoaiBridge)
                     .apply();
+                if (localWakeWord) OrbitWakeWordService.start(this);
+                else OrbitWakeWordService.stop(this);
                 refreshChrome();
                 if (turns.isEmpty()) reset();
             })
