@@ -189,14 +189,18 @@ public class OrbitWakeWordService extends Service {
                     rec = null;
                     pausedForStt = true;
 
-                    Intent launch = new Intent(this, Main.class);
-                    launch.setAction(Intent.ACTION_ASSIST);
-                    launch.putExtra("orbit_voice", true);
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                    startActivity(launch);
+                    boolean launchedViaAssist = OrbitAssistService.triggerAssistSession();
+                    Log.i("OrbitKWS", "Launch via VoiceInteractionSession=" + launchedViaAssist);
+                    if (!launchedViaAssist) {
+                        Intent launch = new Intent(this, Main.class);
+                        launch.setAction(Intent.ACTION_ASSIST);
+                        launch.putExtra("orbit_voice", true);
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                        try { startActivity(launch); } catch (Throwable ignored) {}
+                    }
                     Thread.sleep(5000);
                     pausedForStt = false;
                 }
