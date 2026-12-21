@@ -159,7 +159,7 @@ public class AbilityEngine {
         md.append("## Built-in Phone Control Tools (`[[TOOL]]...[[/TOOL]]`)\n");
         md.append("Invoke any built-in tool directly by outputting:\n");
         md.append("```json\n[[TOOL]]\n{\"tool\":\"<name>\", ...args}\n[[/TOOL]]\n```\n");
-        md.append("- `play_music`: `{\"tool\":\"play_music\",\"query\":\"specific song or artist\"}` (ONLY for a specific song/artist; for playlists/Liked Songs/library, navigate Spotify UI via `open_app` + `[[CONTINUE]]` + `ui_click`!)\n");
+        md.append("- `play_music`: `{\"tool\":\"play_music\",\"query\":\"liked songs\"}` (plays Spotify Liked Songs directly) or `{\"tool\":\"play_music\",\"query\":\"song or artist\"}` (NEVER use `web_search` to play music!)\n");
         md.append("- `media_control`: `{\"tool\":\"media_control\",\"cmd\":\"play|pause|toggle|next|previous\"}`\n");
         md.append("- `set_volume`: `{\"tool\":\"set_volume\",\"level\":50}` (0-100, or `\"cmd\":\"up|down|mute\"`)\n");
         md.append("- `set_timer`: `{\"tool\":\"set_timer\",\"seconds\":300,\"label\":\"Pasta\"}`\n");
@@ -236,7 +236,7 @@ public class AbilityEngine {
         // Compact prompt with 1-shot example for fast on-device micro-models (4/4 tool-calling on LFM3-1.7B & Qwen3.5-2B)
         StringBuilder sb = new StringBuilder();
         sb.append("You are Orbit, an Android voice assistant. For normal conversation or questions, reply directly in plain text WITHOUT tools. ONLY call tool(s) using [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]] when the user asks to control the phone. Append [[CONTINUE]] after opening an app/UI action to inspect the screen and continue.\n")
-          .append("IMPORTANT: Only use play_music(query) for a specific song/artist name. For playlists, Liked Songs, or in-app actions, ALWAYS open the app with open_app + [[CONTINUE]] and navigate the real UI with ui_click.\n")
+          .append("IMPORTANT: For Liked Songs / likes list / favorites, call [[TOOL]]{\"tool\":\"play_music\",\"query\":\"liked songs\"}[[/TOOL]] directly. For a specific song/artist, call [[TOOL]]{\"tool\":\"play_music\",\"query\":\"<song>\"}[[/TOOL]]. NEVER use web_search to play music!\n")
           .append("Tools: play_music(song_or_artist), media_control(cmd:play|pause|toggle|next|previous), set_volume(level|cmd), ")
           .append("set_timer(seconds,label), set_alarm(hour,minute,label), navigate(maps_address), open_app(app_name), list_apps(filter), ")
           .append("flashlight(state:on|off|toggle), send_sms(to,body), call(number), web_search(query), calendar_event(title,description), ")
@@ -413,18 +413,22 @@ public class AbilityEngine {
                     String q = args.optString("query", args.optString("song", "")).trim();
                     if (q.isEmpty()) return dispatchMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Toggled music playback");
                     String low = q.toLowerCase(Locale.US);
-                    if (low.contains("liked") || low.contains("likes") || low.contains("favorite")) {
-                        // Never search Spotify for a track literally named "liked songs" — open Liked Songs directly!
+                    if (low.contains("liked") || low.contains("likes") || low.contains("like list")
+                        || low.contains("favorite") || low.contains("saved") || low.contains("my library")
+                        || low.contains("my music") || low.contains("my songs") || low.contains("my playlist")) {
+                        // Open Spotify Liked Songs directly and tap the exact "Play playlist" button!
                         Intent li = new Intent(Intent.ACTION_VIEW, Uri.parse("spotify:collection:tracks"));
                         li.setPackage("com.spotify.music");
                         li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                         try {
                             ctx.startActivity(li);
                             if (OrbitAutomationService.isRunning()) {
-                                Thread.sleep(1200);
-                                OrbitAutomationService.clickMatch("Play", false, 2500);
+                                Thread.sleep(1300);
+                                boolean clicked = OrbitAutomationService.clickMatch("Play playlist", false, 2500);
+                                if (!clicked) clicked = OrbitAutomationService.clickMatch("Shuffle", false, 1200);
+                                if (!clicked) dispatchMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY, "Play");
                             }
-                            return "Opened Spotify Liked Songs & tapped Play";
+                            return "Playing Spotify Liked Songs";
                         } catch (Exception ignored) {
                             openApp(ctx, "Spotify");
                             return "Opened Spotify (navigate to Your Library -> Liked Songs)";
