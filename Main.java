@@ -48,11 +48,11 @@ public class Main extends Activity {
     ImageView sendBtn, micBtn, settingsBtn;
     EditText input;
     int mode, threads, window, limit, gpuLayers, routeMode;
-    String history = "", path = "", name = "", crashedMode = "";
+    String history = "", path = "", name = "", crashedMode = "", currentChatId = UUID.randomUUID().toString(), pendingSpeech = "";
     String cloudUrl = "https://openrouter.ai/api/v1", cloudKey = "", cloudModel = "google/gemini-2.5-flash";
     List<CloudClient.Turn> turns = new ArrayList<>();
     AtomicBoolean cloudCancel = new AtomicBoolean(false);
-    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, listening, voiceTurn, activeCloud;
+    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, listening, voiceTurn, activeCloud, pendingVoiceLaunch;
     SpeechRecognizer recognizer;
     TextToSpeech tts;
     boolean ttsReady;
@@ -312,7 +312,14 @@ public class Main extends Activity {
         speakReplies = prefs.getBoolean("tts", true);
         tts = new TextToSpeech(this, st -> {
             ttsReady = (st == TextToSpeech.SUCCESS);
-            if (ttsReady) tts.setLanguage(Locale.getDefault());
+            if (ttsReady) {
+                tts.setLanguage(Locale.getDefault());
+                if (!pendingSpeech.isEmpty()) {
+                    String s = pendingSpeech;
+                    pendingSpeech = "";
+                    tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "orbit");
+                }
+            }
         });
         worker.execute(() -> AbilityEngine.syncAgentMd(this));
 
@@ -357,10 +364,12 @@ public class Main extends Activity {
         titleBox.addView(routePill);
         fill(head, titleBox);
 
+        head.addView(iconBtn("ic_history", cSurfaceContainer, cOnSurface, 40, this::showHistory));
+        gap(head, 6);
         head.addView(iconBtn("ic_bolt", cSurfaceContainer, cPrimary, 40, this::showAbilities));
-        gap(head, 8);
+        gap(head, 6);
         head.addView(iconBtn("ic_add", cSurfaceContainer, cOnSurface, 40, () -> { if (!busy) reset(); }));
-        gap(head, 8);
+        gap(head, 6);
         settingsBtn = iconBtn("ic_tune", cPrimaryContainer, cOnPrimaryContainer, 40, this::tune);
         head.addView(settingsBtn);
         root.addView(head);
@@ -440,6 +449,16 @@ public class Main extends Activity {
         handleAssistIntent(intent);
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && pendingVoiceLaunch && !busy && !listening) {
+            pendingVoiceLaunch = false;
+            root.postDelayed(() -> {
+                if (!busy && !listening) startVoice();
+            }, 120);
+        }
+    }
+
     void handleAssistIntent(Intent intent) {
         if (intent == null) return;
         String autoPrompt = intent.getStringExtra("orbit_prompt");
@@ -456,9 +475,13 @@ public class Main extends Activity {
         boolean assist = Intent.ACTION_ASSIST.equals(intent.getAction()) || intent.getBooleanExtra("orbit_voice", false);
         if (assist) {
             intent.removeExtra("orbit_voice");
-            root.postDelayed(() -> {
-                if (!busy && !listening) startVoice();
-            }, 180);
+            if (hasWindowFocus()) {
+                root.postDelayed(() -> {
+                    if (!busy && !listening) startVoice();
+                }, 140);
+            } else {
+                pendingVoiceLaunch = true;
+            }
         }
     }
 
@@ -480,6 +503,35 @@ public class Main extends Activity {
         status.setText(profile());
     }
 
+    void destroyRecognizer() {
+        if (recognizer != null) {
+            try { recognizer.cancel(); recognizer.destroy(); } catch (Exception ignored) {}
+            recognizer = null;
+        }
+    }
+
+    void launchVoiceActivityFallback() {
+        try {
+            Intent ri = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag());
+            ri.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Orbit…");
+            startActivityForResult(ri, 3);
+        } catch (Exception ex) {
+            note("Voice input unavailable: " + ex.getMessage());
+        }
+    }
+
+    void speakOut(String text) {
+        String spoken = cleanForSpeech(text);
+        if (spoken.isEmpty()) return;
+        if (ttsReady && tts != null) {
+            tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
+        } else {
+            pendingSpeech = spoken;
+        }
+    }
+
     void startVoice() {
         if (path.isEmpty() && !hasCloud()) { note("Import a GGUF model or configure Cloud in Tune"); return; }
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -487,62 +539,80 @@ public class Main extends Activity {
             return;
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            note("Install 'Speech Recognition & Synthesis from Google' for voice input.");
-            input.requestFocus();
+            launchVoiceActivityFallback();
             return;
         }
         if (tts != null) tts.stop();
-        if (recognizer == null) {
-            ComponentName googleStt = new ComponentName(
-                "com.google.android.tts",
-                "com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService");
-            try {
-                getPackageManager().getServiceInfo(googleStt, 0);
-                recognizer = SpeechRecognizer.createSpeechRecognizer(this, googleStt);
-            } catch (Exception ignored) {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-            }
-            recognizer.setRecognitionListener(new RecognitionListener() {
-                @Override public void onReadyForSpeech(Bundle params) { status.setText("Listening…"); }
-                @Override public void onBeginningOfSpeech() {}
-                @Override public void onRmsChanged(float rmsdB) {}
-                @Override public void onBufferReceived(byte[] buffer) {}
-                @Override public void onEndOfSpeech() { status.setText("Transcribing…"); }
-                @Override public void onError(int error) {
-                    stopVoice();
-                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) return;
-                    String msg = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "Mic permission required"
-                        : error == SpeechRecognizer.ERROR_AUDIO ? "Mic busy or unavailable"
-                        : error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ? "Offline speech pack missing — check Google Speech settings"
-                        : "Voice error (" + error + ")";
-                    status.setText(msg);
-                    note(msg);
-                }
-                @Override public void onResults(Bundle results) {
-                    stopVoice();
-                    ArrayList<String> list = results != null ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
-                    if (list != null && !list.isEmpty() && !list.get(0).trim().isEmpty()) {
-                        input.setText(list.get(0).trim());
-                        voiceTurn = true;
-                        start(false);
-                    }
-                }
-                @Override public void onPartialResults(Bundle partial) {
-                    ArrayList<String> list = partial != null ? partial.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
-                    if (list != null && !list.isEmpty()) input.setText(list.get(0));
-                }
-                @Override public void onEvent(int eventType, Bundle params) {}
-            });
+        destroyRecognizer();
+        ComponentName googleStt = new ComponentName(
+            "com.google.android.tts",
+            "com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService");
+        try {
+            getPackageManager().getServiceInfo(googleStt, 0);
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this, googleStt);
+        } catch (Exception ignored) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
         }
+        recognizer.setRecognitionListener(new RecognitionListener() {
+            @Override public void onReadyForSpeech(Bundle params) { status.setText("Listening…"); }
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float rmsdB) {
+                if (!listening) return;
+                int bars = rmsdB > 7 ? 4 : rmsdB > 4 ? 3 : rmsdB > 1.5f ? 2 : 1;
+                String dots = bars == 4 ? "●●●●" : bars == 3 ? "●●●○" : bars == 2 ? "●●○○" : "●○○○";
+                status.setText("Listening  " + dots);
+            }
+            @Override public void onBufferReceived(byte[] buffer) {}
+            @Override public void onEndOfSpeech() { status.setText("Transcribing…"); }
+            @Override public void onError(int error) {
+                stopVoice();
+                destroyRecognizer();
+                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) return;
+                if (error == SpeechRecognizer.ERROR_CLIENT
+                    || error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                    || error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
+                    || error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    launchVoiceActivityFallback();
+                    return;
+                }
+                String msg = error == SpeechRecognizer.ERROR_AUDIO ? "Mic busy or unavailable"
+                    : error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ? "Voice network error — check connection or offline speech pack"
+                    : "Voice error (" + error + ")";
+                status.setText(msg);
+                note(msg);
+            }
+            @Override public void onResults(Bundle results) {
+                stopVoice();
+                destroyRecognizer();
+                ArrayList<String> list = results != null ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                if (list != null && !list.isEmpty() && !list.get(0).trim().isEmpty()) {
+                    input.setText(list.get(0).trim());
+                    voiceTurn = true;
+                    start(false);
+                }
+            }
+            @Override public void onPartialResults(Bundle partial) {
+                ArrayList<String> list = partial != null ? partial.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                if (list != null && !list.isEmpty()) input.setText(list.get(0));
+            }
+            @Override public void onEvent(int eventType, Bundle params) {}
+        });
         listening = true;
         micBtn.setBackground(shape(cPrimary, 0, 21, true));
         micBtn.setColorFilter(cOnPrimary, PorterDuff.Mode.SRC_IN);
-        status.setText("Listening…");
+        status.setText("Listening  ●○○○");
         Intent ri = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        ri.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+        ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag());
         ri.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-        ri.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
-        recognizer.startListening(ri);
+        try {
+            recognizer.startListening(ri);
+        } catch (Exception ex) {
+            stopVoice();
+            destroyRecognizer();
+            launchVoiceActivityFallback();
+        }
     }
 
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
@@ -573,16 +643,28 @@ public class Main extends Activity {
 
     void refreshChrome() {
         model.setText(path.isEmpty() ? "+  Import a GGUF model" : name + "   ▾");
-        routePill.setText(routeMode == 2 ? "CLOUD  ·  v2.0" : (hasCloud() && routeMode == 0 ? "HYBRID VISION  ·  v2.0" : "ON-DEVICE AGENT  ·  v2.0"));
+        routePill.setText(routeMode == 2 ? "CLOUD  ·  v2.1" : (hasCloud() && routeMode == 0 ? "HYBRID VISION  ·  v2.1" : "ON-DEVICE AGENT  ·  v2.1"));
         status.setText(profile());
     }
 
     void reset() {
         history = "";
         turns.clear();
+        currentChatId = UUID.randomUUID().toString();
         chat.removeAllViews();
         gap(chat, 14);
         refreshChrome();
+        if (!OrbitAutomationService.isRunning()) {
+            LinearLayout warn = line(false);
+            warn.setBackground(shape(cErrorBg, 0, 18, false));
+            warn.setPadding(dp(14), dp(12), dp(14), dp(12));
+            warn.addView(text("Native Automation paused — screen watching & UI taps disabled.", 13, cOnError, true));
+            gap(warn, 6);
+            warn.addView(chip("Re-enable in Accessibility", cCard, cOnError, 0, () ->
+                startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+            chat.addView(warn, -1, -2);
+            gap(chat, 12);
+        }
 
         if (!crashedMode.isEmpty()) {
             LinearLayout banner = line(false);
@@ -643,9 +725,9 @@ public class Main extends Activity {
             gap(chat, 14);
 
             LinearLayout pills = line(true);
-            pills.addView(chip("AGENT.md", cSecondaryContainer, cOnPrimaryContainer, 0, this::showAgentMd));
+            pills.addView(chip("History (" + ChatStore.listAll(this).size() + ")", cSecondaryContainer, cOnPrimaryContainer, 0, this::showHistory));
             gap(pills, 8);
-            pills.addView(chip("Abilities (" + AbilityEngine.loadAll(this).size() + ")", cSurfaceContainer, cOnSurface, cOutline, this::showAbilities));
+            pills.addView(chip("AGENT.md", cSurfaceContainer, cOnSurface, cOutline, this::showAgentMd));
             gap(pills, 8);
             pills.addView(chip("Log", cCard, cOnSurfaceVar, cOutline, this::showLog));
             chat.addView(pills);
@@ -819,8 +901,86 @@ public class Main extends Activity {
             .show();
     }
 
+    void showHistory() {
+        List<ChatStore.ChatRecord> list = ChatStore.listAll(this);
+        LinearLayout l = line(false);
+        l.setPadding(dp(20), dp(12), dp(20), dp(12));
+        final AlertDialog[] holder = new AlertDialog[1];
+        if (list.isEmpty()) {
+            l.addView(text("No past conversations yet.\nYour prompts and replies are saved here automatically.", 14, cOnSurfaceVar, false));
+        } else {
+            for (ChatStore.ChatRecord r : list) {
+                LinearLayout card = line(false);
+                card.setBackground(shape(cSurfaceContainer, cOutline, 16, true));
+                card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                card.addView(text(r.title, 14, cOnSurface, true));
+                card.addView(text(r.turns.size() + " messages  ·  " + ChatStore.relativeTime(r.updatedAt), 12, cOnSurfaceVar, false));
+                card.setOnClickListener(v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    if (holder[0] != null) holder[0].dismiss();
+                    loadConversation(r);
+                });
+                gap(card, 6);
+                LinearLayout acts = line(true);
+                acts.addView(chip("Resume", cPrimaryContainer, cOnPrimaryContainer, 0, () -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    loadConversation(r);
+                }));
+                gap(acts, 6);
+                acts.addView(chip("Delete", cErrorBg, cOnError, 0, () -> {
+                    ChatStore.delete(this, r.id);
+                    if (holder[0] != null) holder[0].dismiss();
+                    showHistory();
+                }));
+                card.addView(acts);
+                l.addView(card, -1, -2);
+                gap(l, 8);
+            }
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(l);
+        holder[0] = new AlertDialog.Builder(this)
+            .setTitle("Chat History (" + list.size() + ")")
+            .setView(sv)
+            .setPositiveButton("New Chat", (a, b) -> { if (!busy) reset(); })
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    void loadConversation(ChatStore.ChatRecord r) {
+        if (busy || r == null) return;
+        currentChatId = r.id;
+        turns.clear();
+        turns.addAll(r.turns);
+        chat.removeAllViews();
+        StringBuilder h = new StringBuilder();
+        h.append("<|im_start|>system\n").append(AbilityEngine.systemPrompt(this, true)).append("<|im_end|>\n");
+        for (CloudClient.Turn t : r.turns) {
+            if ("user".equals(t.role)) {
+                userBubble(t.content);
+                h.append("<|im_start|>user\n").append(t.content).append("<|im_end|>\n");
+            } else {
+                String clean = AbilityEngine.stripBlocks(t.content);
+                TextView tv = assistantBubble("Saved", "");
+                tv.setText(renderMarkdown(clean.isEmpty() ? t.content : clean));
+                h.append("<|im_start|>assistant\n<think>\n\n</think>\n\n").append(t.content).append("<|im_end|>\n");
+            }
+        }
+        history = h.toString();
+        bottom();
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == 3 && result == RESULT_OK && data != null) {
+            ArrayList<String> list = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (list != null && !list.isEmpty() && !list.get(0).trim().isEmpty()) {
+                input.setText(list.get(0).trim());
+                voiceTurn = true;
+                start(false);
+            }
+            return;
+        }
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         stopped = false;
@@ -972,7 +1132,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v2.0")
+            .setTitle("Orbit Settings  ·  v2.1")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
@@ -1027,6 +1187,12 @@ public class Main extends Activity {
         gap(chat, 14);
         TextView t = text(msg, 15, cOnPrimaryContainer, false);
         t.setTextIsSelectable(true);
+        t.setOnLongClickListener(v -> {
+            input.setText(msg);
+            input.setSelection(msg.length());
+            note("Copied prompt to input");
+            return true;
+        });
         t.setBackground(bubbleShape(cPrimaryContainer, 0, true));
         t.setPadding(dp(16), dp(11), dp(16), dp(11));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
@@ -1263,6 +1429,7 @@ public class Main extends Activity {
                         reqTurns.add(new CloudClient.Turn("assistant", reply));
                         if (step == 1) turns.add(new CloudClient.Turn("user", q));
                         turns.add(new CloudClient.Turn("assistant", reply));
+                        ChatStore.save(this, currentChatId, turns);
                         history += (step == 1 ? ("<|im_start|>user\n" + q + "<|im_end|>\n") : "")
                             + "<|im_start|>assistant\n<think>\n\n</think>\n\n" + reply + "<|im_end|>\n";
                     }
@@ -1289,15 +1456,17 @@ public class Main extends Activity {
                     String obsMsg = "[Step " + step + " Observation" + (hasImg ? " + Live Screenshot Attached" : "") + "]\n"
                         + pa.observation + loopWarn
                         + "\nContinue toward the user's goal using ui_click/ui_tap/ui_swipe/ui_type, or omit [[CONTINUE]] when finished.";
+                    // Keep only the latest screenshot in reqTurns to keep payload fast & lean
+                    for (int ti = 0; ti < reqTurns.size(); ti++) {
+                        CloudClient.Turn old = reqTurns.get(ti);
+                        if (old.imageBase64 != null) reqTurns.set(ti, new CloudClient.Turn(old.role, old.content, null));
+                    }
                     reqTurns.add(new CloudClient.Turn("user", obsMsg, pa.screenshotBase64));
                 }
                 final String speakText = finalDisp;
                 runOnUiThread(() -> {
                     lock(false);
-                    if (shouldSpeak && ttsReady && tts != null && !speakText.isEmpty()) {
-                        String spoken = cleanForSpeech(speakText);
-                        if (!spoken.isEmpty()) tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
-                    }
+                    if (shouldSpeak && !speakText.isEmpty()) speakOut(speakText);
                     bottom();
                 });
             });
@@ -1341,6 +1510,7 @@ public class Main extends Activity {
                     history = localHist;
                     if (step == 1) turns.add(new CloudClient.Turn("user", q));
                     turns.add(new CloudClient.Turn("assistant", reply));
+                    ChatStore.save(this, currentChatId, turns);
                 }
                 final AbilityEngine.ParsedAction paUi = pa;
                 final String dispUi = disp;
@@ -1380,10 +1550,7 @@ public class Main extends Activity {
                         gap(chat, 6);
                         chat.addView(esc, new LinearLayout.LayoutParams(-2, -2));
                     }
-                    if (shouldSpeak && ttsReady && tts != null) {
-                        String spoken = cleanForSpeech(speakText);
-                        if (!spoken.isEmpty()) tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
-                    }
+                    if (shouldSpeak) speakOut(speakText);
                 }
                 bottom();
             });
