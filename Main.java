@@ -50,9 +50,10 @@ public class Main extends Activity {
     int mode, threads, window, limit, gpuLayers, routeMode;
     String history = "", path = "", name = "", crashedMode = "", currentChatId = UUID.randomUUID().toString(), pendingSpeech = "";
     String cloudUrl = "https://openrouter.ai/api/v1", cloudKey = "", cloudModel = "google/gemini-2.5-flash";
+    String ttsUrl = "http://10.77.0.2:8880/v1", ttsKey = "", ttsVoice = "af_heart";
     List<CloudClient.Turn> turns = new ArrayList<>();
     AtomicBoolean cloudCancel = new AtomicBoolean(false);
-    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, listening, voiceTurn, activeCloud, pendingVoiceLaunch;
+    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, xiaoaiBridge, listening, voiceTurn, activeCloud, pendingVoiceLaunch;
     SpeechRecognizer recognizer;
     TextToSpeech tts;
     boolean ttsReady;
@@ -303,6 +304,9 @@ public class Main extends Activity {
         cloudUrl = prefs.getString("cloud_url", "https://openrouter.ai/api/v1");
         cloudKey = prefs.getString("cloud_key", "");
         cloudModel = prefs.getString("cloud_model", "google/gemini-2.5-flash");
+        ttsUrl = prefs.getString("tts_url", "http://10.77.0.2:8880/v1");
+        ttsKey = prefs.getString("tts_key", "");
+        ttsVoice = prefs.getString("tts_voice", "af_heart");
         thinking = prefs.getBoolean("think", false);
         flashAttn = prefs.getBoolean("fa", false);
         kvQ8 = prefs.getBoolean("kvq8", false);
@@ -310,6 +314,7 @@ public class Main extends Activity {
         vkFp16 = prefs.getBoolean("vkfp16", false);
         specNgram = prefs.getBoolean("spec_ngram", false);
         speakReplies = prefs.getBoolean("tts", true);
+        xiaoaiBridge = prefs.getBoolean("xiaoai_bridge", true);
         tts = new TextToSpeech(this, st -> {
             ttsReady = (st == TextToSpeech.SUCCESS);
             if (ttsReady) {
@@ -525,10 +530,17 @@ public class Main extends Activity {
     void speakOut(String text) {
         String spoken = cleanForSpeech(text);
         if (spoken.isEmpty()) return;
-        if (ttsReady && tts != null) {
-            tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
+        Runnable googleFallback = () -> runOnUiThread(() -> {
+            if (ttsReady && tts != null) {
+                tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "orbit");
+            } else {
+                pendingSpeech = spoken;
+            }
+        });
+        if (ttsUrl != null && !ttsUrl.trim().isEmpty()) {
+            KokoroTts.speak(this, ttsUrl, ttsKey, ttsVoice, spoken, googleFallback);
         } else {
-            pendingSpeech = spoken;
+            googleFallback.run();
         }
     }
 
@@ -543,6 +555,7 @@ public class Main extends Activity {
             return;
         }
         if (tts != null) tts.stop();
+        KokoroTts.stop();
         destroyRecognizer();
         ComponentName googleStt = new ComponentName(
             "com.google.android.tts",
@@ -643,7 +656,7 @@ public class Main extends Activity {
 
     void refreshChrome() {
         model.setText(path.isEmpty() ? "+  Import a GGUF model" : name + "   ▾");
-        routePill.setText(routeMode == 2 ? "CLOUD  ·  v2.1" : (hasCloud() && routeMode == 0 ? "HYBRID VISION  ·  v2.1" : "ON-DEVICE AGENT  ·  v2.1"));
+        routePill.setText(routeMode == 2 ? "CLOUD  ·  v2.2" : (hasCloud() && routeMode == 0 ? "HYBRID VISION  ·  v2.2" : "ON-DEVICE AGENT  ·  v2.2"));
         status.setText(profile());
     }
 
@@ -1080,6 +1093,11 @@ public class Main extends Activity {
         EditText ck = field(l, "API Key", cloudKey, "sk-or-v1-...", true);
         EditText cm = field(l, "Cloud Model ID", cloudModel, "google/gemini-2.5-flash", false);
 
+        sectionHeader(l, "KOKORO VOICE & WAKE");
+        EditText tu = field(l, "Kokoro TTS Base URL (empty = Google TTS)", ttsUrl, "http://10.77.0.2:8880/v1", false);
+        EditText tk = field(l, "Kokoro TTS API Key (optional)", ttsKey, "Bearer token", true);
+        EditText tv = field(l, "Kokoro Voice ID", ttsVoice, "af_heart", false);
+
         sectionHeader(l, "ON-DEVICE ENGINE");
         Spinner d = options(l, "Compute backend", modes, modes[mode]);
         String curLayer = "All";
@@ -1116,9 +1134,14 @@ public class Main extends Activity {
         l.addView(spec);
 
         CheckBox spk = new CheckBox(this);
-        spk.setText("Speak replies aloud on voice prompts (TTS)");
+        spk.setText("Speak replies aloud on voice prompts (Kokoro → Google fallback)");
         spk.setChecked(speakReplies);
         l.addView(spk);
+
+        CheckBox xb = new CheckBox(this);
+        xb.setText("Mi AI DSP wake handoff (say wake word → Orbit)");
+        xb.setChecked(xiaoaiBridge);
+        l.addView(xb);
 
         gap(l, 10);
         LinearLayout toolsRow = line(true);
@@ -1132,7 +1155,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v2.1")
+            .setTitle("Orbit Settings  ·  v2.2")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
@@ -1141,6 +1164,10 @@ public class Main extends Activity {
                 cloudKey = ck.getText().toString().trim();
                 cloudModel = cm.getText().toString().trim();
                 if (cloudModel.isEmpty()) cloudModel = "google/gemini-2.5-flash";
+                ttsUrl = tu.getText().toString().trim();
+                ttsKey = tk.getText().toString().trim();
+                ttsVoice = tv.getText().toString().trim();
+                if (ttsVoice.isEmpty()) ttsVoice = "af_heart";
                 mode = d.getSelectedItemPosition();
                 gpuLayers = layerValues[ng.getSelectedItemPosition()];
                 threads = Integer.parseInt("" + t.getSelectedItem());
@@ -1153,12 +1180,16 @@ public class Main extends Activity {
                 thinking = think.isChecked();
                 specNgram = spec.isChecked();
                 speakReplies = spk.isChecked();
+                xiaoaiBridge = xb.isChecked();
                 crashedMode = "";
                 prefs.edit()
                     .putInt("route", routeMode)
                     .putString("cloud_url", cloudUrl)
                     .putString("cloud_key", cloudKey)
                     .putString("cloud_model", cloudModel)
+                    .putString("tts_url", ttsUrl)
+                    .putString("tts_key", ttsKey)
+                    .putString("tts_voice", ttsVoice)
                     .putInt("mode", mode)
                     .putInt("ngl", gpuLayers)
                     .putInt("threads", threads)
@@ -1171,6 +1202,7 @@ public class Main extends Activity {
                     .putBoolean("think", thinking)
                     .putBoolean("spec_ngram", specNgram)
                     .putBoolean("tts", speakReplies)
+                    .putBoolean("xiaoai_bridge", xiaoaiBridge)
                     .apply();
                 refreshChrome();
                 if (turns.isEmpty()) reset();

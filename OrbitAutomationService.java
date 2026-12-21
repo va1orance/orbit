@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class OrbitAutomationService extends AccessibilityService {
     private static volatile OrbitAutomationService instance;
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private long lastWakeHandoff = 0;
 
     public interface RunCallback {
         void onDone(boolean ok, String summary);
@@ -46,7 +47,42 @@ public class OrbitAutomationService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // Intentionally empty: zero idle CPU/battery overhead.
+        // Lightweight Mi AI (XiaoAI) Hexagon DSP wake handoff: 0% overhead for all other apps.
+        if (event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        CharSequence pkgCs = event.getPackageName();
+        if (pkgCs == null) return;
+        String pkg = pkgCs.toString();
+        if (!"com.miui.voiceassist".equals(pkg) && !"com.miui.voiceassistoverlay".equals(pkg)) return;
+
+        boolean enabled = getSharedPreferences("orbit", 0).getBoolean("xiaoai_bridge", true);
+        if (!enabled) return;
+
+        // Allow XiaoAI settings / wake-word enrollment screens to open normally without intercepting.
+        CharSequence clsCs = event.getClassName();
+        String cls = clsCs != null ? clsCs.toString().toLowerCase(Locale.US) : "";
+        if (cls.contains("setting") || cls.contains("enroll") || cls.contains("wake") || cls.contains("guide")
+            || cls.contains("train") || cls.contains("permission") || cls.contains("wizard")) {
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now - lastWakeHandoff < 2000) return;
+        lastWakeHandoff = now;
+
+        // Dismiss XiaoAI immediately to release the mic, then launch Orbit straight into voice listening!
+        performGlobalAction(GLOBAL_ACTION_BACK);
+        mainHandler.postDelayed(() -> {
+            try {
+                Intent i = new Intent(this, Main.class);
+                i.setAction(Intent.ACTION_ASSIST);
+                i.putExtra("orbit_voice", true);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                startActivity(i);
+            } catch (Exception ignored) {}
+        }, 220);
     }
 
     @Override
