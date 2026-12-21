@@ -235,7 +235,7 @@ public class AbilityEngine {
         }
         // Compact prompt with 1-shot example for fast on-device micro-models (4/4 tool-calling on LFM3-1.7B & Qwen3.5-2B)
         StringBuilder sb = new StringBuilder();
-        sb.append("You are Orbit, an Android voice assistant with real multi-step phone control. ALWAYS call tool(s) using [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]]. Emit multiple [[TOOL]] blocks for compound commands, or append [[CONTINUE]] after opening an app/UI action to inspect the live screen and take the next step.\n")
+        sb.append("You are Orbit, an Android voice assistant. For normal conversation or questions, reply directly in plain text WITHOUT tools. ONLY call tool(s) using [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]] when the user asks to control the phone. Append [[CONTINUE]] after opening an app/UI action to inspect the screen and continue.\n")
           .append("IMPORTANT: Only use play_music(query) for a specific song/artist name. For playlists, Liked Songs, or in-app actions, ALWAYS open the app with open_app + [[CONTINUE]] and navigate the real UI with ui_click.\n")
           .append("Tools: play_music(song_or_artist), media_control(cmd:play|pause|toggle|next|previous), set_volume(level|cmd), ")
           .append("set_timer(seconds,label), set_alarm(hour,minute,label), navigate(maps_address), open_app(app_name), list_apps(filter), ")
