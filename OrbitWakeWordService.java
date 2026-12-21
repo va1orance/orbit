@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.media.*;
 import android.os.*;
+import android.util.Log;
 import com.k2fsa.sherpa.onnx.*;
 import java.io.File;
 
@@ -104,17 +105,20 @@ public class OrbitWakeWordService extends Service {
             cfg.setFeatConfig(fc);
             cfg.setModelConfig(omc);
             cfg.setKeywordsFile(new File(d, "orbit_keywords.txt").getAbsolutePath());
-            cfg.setKeywordsScore(1.5f);
-            cfg.setKeywordsThreshold(0.22f);
+            cfg.setKeywordsScore(2.0f);
+            cfg.setKeywordsThreshold(0.15f);
 
             kws = new KeywordSpotter(null, cfg);
             stream = kws.createStream("");
+            Log.i("OrbitKWS", "KeywordSpotter initialized cleanly");
 
             int sr = 16000;
             int chunk = 1600; // 100ms
             int minBuf = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             short[] sbuf = new short[chunk];
-            float[] fbuf = new float[chunk];
+            float[][] preRoll = new float[3][chunk];
+            int preIdx = 0;
+            boolean inSpeech = false;
             long activeUntil = 0;
 
             while (running) {
@@ -123,11 +127,12 @@ public class OrbitWakeWordService extends Service {
                         try { rec.stop(); rec.release(); } catch (Exception ignored) {}
                         rec = null;
                     }
+                    inSpeech = false;
                     Thread.sleep(200);
                     continue;
                 }
                 if (rec == null) {
-                    rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, sr,
+                    rec = new AudioRecord(MediaRecorder.AudioSource.MIC, sr,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf, chunk * 4));
                     if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
                         rec.release(); rec = null;
@@ -139,7 +144,7 @@ public class OrbitWakeWordService extends Service {
                 int n = rec.read(sbuf, 0, chunk);
                 if (n <= 0) continue;
 
-                // Energy gate: skip neural KWS inference during silence to minimize battery drain
+                float[] fbuf = new float[n];
                 double sumSq = 0;
                 for (int i = 0; i < n; i++) {
                     float v = sbuf[i] / 32768.0f;
@@ -148,14 +153,37 @@ public class OrbitWakeWordService extends Service {
                 }
                 double rms = Math.sqrt(sumSq / n);
                 long now = System.currentTimeMillis();
-                if (rms > 0.006) activeUntil = now + 1500;
-                if (now > activeUntil) continue;
+                if (rms > 0.0025) {
+                    if (!inSpeech) {
+                        inSpeech = true;
+                        kws.reset(stream);
+                        // Flush 300ms pre-roll so soft initial consonants ("H" in "Hey") are never clipped
+                        for (int p = 0; p < 3; p++) {
+                            stream.acceptWaveform(preRoll[(preIdx + p) % 3], sr);
+                        }
+                    }
+                    activeUntil = now + 2200;
+                }
+                if (!inSpeech) {
+                    if (n == chunk) {
+                        System.arraycopy(fbuf, 0, preRoll[preIdx], 0, chunk);
+                        preIdx = (preIdx + 1) % 3;
+                    }
+                    continue;
+                }
+                if (now > activeUntil) {
+                    inSpeech = false;
+                    kws.reset(stream);
+                    continue;
+                }
 
                 stream.acceptWaveform(fbuf, sr);
                 while (kws.isReady(stream)) kws.decode(stream);
                 KeywordSpotterResult r = kws.getResult(stream);
                 if (r != null && r.getKeyword() != null && !r.getKeyword().isEmpty()) {
+                    Log.i("OrbitKWS", "WAKE SPOTTED: " + r.getKeyword());
                     kws.reset(stream);
+                    inSpeech = false;
                     // Release mic cleanly before launching Orbit STT!
                     try { rec.stop(); rec.release(); } catch (Exception ignored) {}
                     rec = null;
@@ -173,7 +201,8 @@ public class OrbitWakeWordService extends Service {
                     pausedForStt = false;
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e("OrbitKWS", "KWS loop error: " + t.getMessage(), t);
         } finally {
             if (rec != null) {
                 try { rec.stop(); rec.release(); } catch (Exception ignored) {}
