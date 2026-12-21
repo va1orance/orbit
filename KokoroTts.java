@@ -4,6 +4,7 @@ import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
+import android.util.Log;
 import com.k2fsa.sherpa.onnx.*;
 import java.io.File;
 import java.util.concurrent.*;
@@ -46,8 +47,13 @@ public class KokoroTts {
         kokoro.setModel(new File(d, "model.int8.onnx").getAbsolutePath());
         kokoro.setVoices(new File(d, "voices.bin").getAbsolutePath());
         kokoro.setTokens(new File(d, "tokens.txt").getAbsolutePath());
-        kokoro.setDataDir(new File(d, "espeak-ng-data").getAbsolutePath());
-        kokoro.setLang("en");
+        File lexUs = new File(d, "lexicon-us-en.txt");
+        if (lexUs.exists()) {
+            kokoro.setLexicon(lexUs.getAbsolutePath());
+        } else {
+            kokoro.setDataDir(new File(d, "espeak-ng-data").getAbsolutePath());
+            kokoro.setLang("en");
+        }
 
         OfflineTtsModelConfig mc = new OfflineTtsModelConfig();
         mc.setKokoro(kokoro);
@@ -58,6 +64,7 @@ public class KokoroTts {
         OfflineTtsConfig cfg = new OfflineTtsConfig();
         cfg.setModel(mc);
         engine = new OfflineTts(null, cfg);
+        Log.i("KokoroTts", "Kokoro-82M engine initialized (lexicon=" + lexUs.exists() + ")");
         return engine;
     }
 
@@ -88,13 +95,16 @@ public class KokoroTts {
                     if (!stopped && fallback != null) fallback.run();
                     return;
                 }
+                long t0 = System.currentTimeMillis();
                 GeneratedAudio audio = tts.generate(clean, sid, 1.05f);
                 if (stopped || audio == null || audio.getSamples() == null || audio.getSamples().length == 0) {
+                    Log.w("KokoroTts", "Empty audio generated, falling back");
                     if (!stopped && fallback != null) fallback.run();
                     return;
                 }
                 float[] samples = audio.getSamples();
                 int sr = audio.getSampleRate();
+                Log.i("KokoroTts", "Generated " + samples.length + " samples @" + sr + "Hz in " + (System.currentTimeMillis() - t0) + "ms (sid=" + sid + ")");
                 short[] pcm = new short[samples.length];
                 for (int i = 0; i < samples.length; i++) {
                     float v = Math.max(-1f, Math.min(1f, samples[i]));
@@ -119,6 +129,7 @@ public class KokoroTts {
                 at.write(pcm, 0, pcm.length);
                 at.play();
             } catch (Throwable ex) {
+                Log.e("KokoroTts", "Kokoro synthesis error: " + ex, ex);
                 if (!stopped && fallback != null) fallback.run();
             }
         });
