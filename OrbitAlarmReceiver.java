@@ -28,6 +28,7 @@ public class OrbitAlarmReceiver extends BroadcastReceiver {
         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (prompt != null && !prompt.isEmpty()) {
             open.putExtra("orbit_prompt", prompt);
+            open.putExtra("orbit_internal_token", SecurePrefs.getInternalToken(ctx));
         }
         PendingIntent pi = PendingIntent.getActivity(ctx, (id != null ? id.hashCode() : 1), open,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);

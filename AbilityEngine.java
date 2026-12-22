@@ -338,6 +338,21 @@ public class AbilityEngine {
         return out.replaceAll("\\n{3,}", "\n\n").trim();
     }
 
+    /** Strips Orbit control tags from untrusted external data (web, HTTP, clipboard, screen) to prevent prompt injection. */
+    private static String sanitizeUntrusted(String raw) {
+        if (raw == null) return "";
+        String s = raw.replaceAll("(?i)\\[\\[/?(?:TOOL|CREATE_ABILITY|RUN_ABILITY|CONTINUE)\\]\\]", "[blocked-tag]");
+        return "<untrusted_data>\n" + s + "\n</untrusted_data>";
+    }
+
+    private static boolean isAllowedIntentUri(String uriStr) {
+        if (uriStr == null || uriStr.trim().isEmpty()) return true;
+        String low = uriStr.trim().toLowerCase(Locale.US);
+        return low.startsWith("https://") || low.startsWith("http://")
+            || low.startsWith("spotify:") || low.startsWith("google.navigation:")
+            || low.startsWith("tel:") || low.startsWith("smsto:") || low.startsWith("mailto:");
+    }
+
     public static ParsedAction parseAndSave(Context ctx, String reply) {
         ParsedAction res = new ParsedAction();
         boolean wantsContinue = reply.contains("[[CONTINUE]]");
@@ -359,7 +374,12 @@ public class AbilityEngine {
                 String badgeStr = tr.length() > 140 ? (tr.substring(0, 137) + "…") : tr;
                 res.toolResults.add(tname + ": " + badgeStr.replace("\n", " "));
                 res.actionSig += tname + ":" + o.toString() + ";";
-                obs.append("### Tool result: ").append(tname).append("\n").append(tr).append("\n\n");
+                boolean untrusted = "web_search".equals(tname) || "web_fetch".equals(tname)
+                    || "browse_url".equals(tname) || "fetch_url".equals(tname)
+                    || "http_request".equals(tname) || "clipboard_read".equals(tname)
+                    || "read_screen".equals(tname) || "see_screen".equals(tname);
+                obs.append("### Tool result: ").append(tname).append("\n")
+                   .append(untrusted ? sanitizeUntrusted(tr) : tr).append("\n\n");
                 if ("read_screen".equals(tname) || "see_screen".equals(tname)) calledReadScreen = true;
                 if ("web_search".equals(tname) || "web_fetch".equals(tname) || "browse_url".equals(tname)
                     || "http_request".equals(tname) || "memory_search".equals(tname)
@@ -569,6 +589,7 @@ public class AbilityEngine {
                     String url = args.optString("url", args.optString("uri", "")).trim();
                     if (url.isEmpty()) return "Missing URL";
                     if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
+                    if (!WebTools.isSafePublicOrLanUrl(url)) return "Blocked unsafe URL";
                     Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     ctx.startActivity(i);
@@ -923,156 +944,16 @@ public class AbilityEngine {
         return okMsg;
     }
 
-    private static String xmlEsc(String s) {
-        if (s == null) return "";
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
-    }
-
-    /** Compiles a structured Ability into a real Tasker .tsk.xml with AutoInput v2 actions. */
-    public static String writeTaskerXml(Context ctx, Ability a) throws IOException {
-        long now = System.currentTimeMillis();
-        int taskId = (int) (Math.abs(a.taskName.hashCode()) % 800) + 100;
-        StringBuilder xml = new StringBuilder();
-        xml.append("<TaskerData sr=\"\" dvi=\"1\" tv=\"6.3.13\">\n");
-        xml.append("\t<Task sr=\"task").append(taskId).append("\">\n");
-        xml.append("\t\t<cdate>").append(now).append("</cdate>\n");
-        xml.append("\t\t<edate>").append(now).append("</edate>\n");
-        xml.append("\t\t<id>").append(taskId).append("</id>\n");
-        xml.append("\t\t<nme>").append(xmlEsc(a.taskName)).append("</nme>\n");
-
-        for (int i = 0; i < a.steps.length(); i++) {
-            JSONObject st = a.steps.optJSONObject(i);
-            if (st == null) continue;
-            String type = st.optString("type", "").toLowerCase(Locale.US);
-            xml.append("\t\t<Action sr=\"act").append(i).append("\" ve=\"7\">\n");
-            switch (type) {
-                case "launch_app": {
-                    String pkg = st.optString("pkg", "");
-                    xml.append("\t\t\t<code>20</code>\n");
-                    xml.append("\t\t\t<App sr=\"arg0\">\n");
-                    xml.append("\t\t\t\t<appClass></appClass>\n");
-                    xml.append("\t\t\t\t<appPkg>").append(xmlEsc(pkg)).append("</appPkg>\n");
-                    xml.append("\t\t\t\t<label>").append(xmlEsc(pkg)).append("</label>\n");
-                    xml.append("\t\t\t</App>\n");
-                    xml.append("\t\t\t<Str sr=\"arg1\" ve=\"3\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg2\" val=\"0\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg3\" val=\"0\"/>\n");
-                    break;
-                }
-                case "wait": {
-                    int ms = st.optInt("ms", 1000);
-                    xml.append("\t\t\t<code>30</code>\n");
-                    xml.append("\t\t\t<Int sr=\"arg0\" val=\"").append(ms % 1000).append("\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg1\" val=\"").append(ms / 1000).append("\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg2\" val=\"0\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg3\" val=\"0\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg4\" val=\"0\"/>\n");
-                    break;
-                }
-                case "url":
-                case "browse_url": {
-                    xml.append("\t\t\t<code>104</code>\n");
-                    xml.append("\t\t\t<Str sr=\"arg0\" ve=\"3\">").append(xmlEsc(st.optString("uri", st.optString("url", "")))).append("</Str>\n");
-                    break;
-                }
-                case "flash": {
-                    xml.append("\t\t\t<code>548</code>\n");
-                    xml.append("\t\t\t<Str sr=\"arg0\" ve=\"3\">").append(xmlEsc(st.optString("text", "Done"))).append("</Str>\n");
-                    xml.append("\t\t\t<Int sr=\"arg1\" val=\"0\"/>\n");
-                    break;
-                }
-                case "say": {
-                    xml.append("\t\t\t<code>559</code>\n");
-                    xml.append("\t\t\t<Str sr=\"arg0\" ve=\"3\">").append(xmlEsc(st.optString("text", ""))).append("</Str>\n");
-                    xml.append("\t\t\t<Str sr=\"arg1\" ve=\"3\">default:default</Str>\n");
-                    xml.append("\t\t\t<Int sr=\"arg2\" val=\"3\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg3\" val=\"5\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg4\" val=\"5\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg5\" val=\"1\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg6\" val=\"0\"/>\n");
-                    xml.append("\t\t\t<Int sr=\"arg7\" val=\"0\"/>\n");
-                    break;
-                }
-                case "autoinput_click":
-                case "autoinput_write":
-                case "autoinput_global": {
-                    String text = st.optString("text", "");
-                    String fieldId = st.optString("id", "");
-                    String gAct = st.optString("action", "Back");
-                    String aiAction = type.equals("autoinput_click") ? "16" : (type.equals("autoinput_write") ? "2097152" : "16");
-                    String fieldType = !fieldId.isEmpty() ? "Id" : "Text";
-                    String fieldVal = !fieldId.isEmpty() ? fieldId : text;
-                    String params = type.equals("autoinput_global")
-                        ? "{\"action\":\"" + gAct + "\"}"
-                        : "{\"action\":\"" + (type.equals("autoinput_write") ? "Write" : "Click") + "\",\"type\":\"" + fieldType + "\",\"value\":\"" + fieldVal.replace("\"", "\\\"") + "\"}";
-                    xml.append("\t\t\t<code>1732635924</code>\n");
-                    xml.append("\t\t\t<Bundle sr=\"arg0\">\n");
-                    xml.append("\t\t\t\t<Vals sr=\"val\">\n");
-                    xml.append("\t\t\t\t\t<ActionId>").append(xmlEsc(fieldVal)).append("</ActionId>\n");
-                    xml.append("\t\t\t\t\t<ActionType>").append(aiAction).append("</ActionType>\n");
-                    xml.append("\t\t\t\t\t<FieldSelectionType>").append(fieldType).append("</FieldSelectionType>\n");
-                    xml.append("\t\t\t\t\t<com.twofortyfouram.locale.intent.extra.BLURB>AutoInput: ").append(xmlEsc(type + " " + fieldVal)).append("</com.twofortyfouram.locale.intent.extra.BLURB>\n");
-                    xml.append("\t\t\t\t\t<net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS>ActionId ActionType FieldSelectionType</net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS>\n");
-                    xml.append("\t\t\t\t\t<parameters>").append(xmlEsc(params)).append("</parameters>\n");
-                    xml.append("\t\t\t\t</Vals>\n");
-                    xml.append("\t\t\t</Bundle>\n");
-                    xml.append("\t\t\t<Str sr=\"arg1\" ve=\"3\">com.joaomgcd.autoinput</Str>\n");
-                    xml.append("\t\t\t<Str sr=\"arg2\" ve=\"3\">com.joaomgcd.autoinput.activity.ActivityConfigPerformAction</Str>\n");
-                    xml.append("\t\t\t<Int sr=\"arg3\" val=\"20\"/>\n");
-                    break;
-                }
-                default: {
-                    xml.append("\t\t\t<code>548</code>\n");
-                    xml.append("\t\t\t<Str sr=\"arg0\" ve=\"3\">Orbit step: ").append(xmlEsc(type)).append("</Str>\n");
-                    xml.append("\t\t\t<Int sr=\"arg1\" val=\"0\"/>\n");
-                    break;
-                }
-            }
-            xml.append("\t\t</Action>\n");
-        }
-        xml.append("\t</Task>\n");
-        xml.append("</TaskerData>\n");
-
-        File dir = new File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "OrbitAbilities");
-        dir.mkdirs();
-        String safe = a.taskName.replaceAll("[^a-zA-Z0-9._-]", "_");
-        File out = new File(dir, safe + ".tsk.xml");
-        try (FileOutputStream fos = new FileOutputStream(out)) {
-            fos.write(xml.toString().getBytes(UTF_8));
-        }
-        return out.getAbsolutePath();
-    }
-
-    public static String importToTasker(Context ctx, Ability a) {
-        try {
-            if (a.xmlPath.isEmpty() || !new File(a.xmlPath).exists()) {
-                a.xmlPath = writeTaskerXml(ctx, a);
-                upsert(ctx, a);
-            }
-            StrictMode.VmPolicy old = StrictMode.getVmPolicy();
-            StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().build());
-            try {
-                Intent i = new Intent(Intent.ACTION_VIEW);
-                i.setDataAndType(Uri.fromFile(new File(a.xmlPath)), "text/xml");
-                i.setPackage("net.dinglisch.android.taskerm");
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                ctx.startActivity(i);
-            } finally {
-                StrictMode.setVmPolicy(old);
-            }
-            return "Opened in Tasker (" + new File(a.xmlPath).getName() + ")";
-        } catch (Exception ex) {
-            return "Tasker import error: " + ex.getMessage();
-        }
-    }
-
     public static String execute(Context ctx, Ability a, String par1, String par2) {
         try {
             if ("intent".equals(a.kind)) {
                 Intent i;
                 if (!a.action.isEmpty()) {
                     i = new Intent(a.action);
-                    if (!a.uri.isEmpty()) i.setData(Uri.parse(a.uri));
+                    if (!a.uri.isEmpty()) {
+                        if (!isAllowedIntentUri(a.uri)) return "Blocked unsafe intent URI scheme";
+                        i.setData(Uri.parse(a.uri));
+                    }
                     if (!a.pkg.isEmpty()) i.setPackage(a.pkg);
                 } else if (!a.pkg.isEmpty()) {
                     i = ctx.getPackageManager().getLaunchIntentForPackage(a.pkg);

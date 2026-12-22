@@ -94,12 +94,29 @@ public class CloudClient {
         return sb.toString();
     }
 
-    /** Parse OpenAI / OpenRouter SSE JSON chunk cleanly using org.json. */
+    /** Parse OpenAI / OpenRouter / Anthropic / Subscription-Bridge SSE JSON chunk cleanly using org.json. */
     private static String[] parseSseChunk(String json) {
         // Returns [content, reasoning, finishReason]
         String[] out = new String[]{null, null, null};
         try {
             JSONObject root = new JSONObject(json);
+            // Anthropic Messages API native SSE format
+            String type = root.optString("type", "");
+            if ("content_block_delta".equals(type)) {
+                JSONObject d = root.optJSONObject("delta");
+                if (d != null) {
+                    String dt = d.optString("type", "");
+                    if ("text_delta".equals(dt)) out[0] = d.optString("text", null);
+                    else if ("thinking_delta".equals(dt)) out[1] = d.optString("thinking", null);
+                }
+                return out;
+            }
+            if ("message_delta".equals(type)) {
+                JSONObject d = root.optJSONObject("delta");
+                if (d != null && !d.isNull("stop_reason")) out[2] = d.optString("stop_reason", null);
+                return out;
+            }
+            // Standard OpenAI / OpenRouter / Gemini / Termux CLI Bridge SSE format
             JSONArray choices = root.optJSONArray("choices");
             if (choices == null || choices.length() == 0) return out;
             JSONObject c0 = choices.getJSONObject(0);
@@ -122,6 +139,11 @@ public class CloudClient {
         return out;
     }
 
+    private static boolean isAnthropicNative(String baseUrl) {
+        String low = baseUrl.toLowerCase(Locale.US);
+        return low.contains("api.anthropic.com") && !low.contains("/chat/completions");
+    }
+
     public static String streamChat(
             String baseUrl,
             String apiKey,
@@ -134,28 +156,58 @@ public class CloudClient {
         try {
             String urlStr = baseUrl.trim();
             while (urlStr.endsWith("/")) urlStr = urlStr.substring(0, urlStr.length() - 1);
-            if (!urlStr.endsWith("/chat/completions")) urlStr = urlStr + "/chat/completions";
+            boolean anthropic = isAnthropicNative(urlStr);
+            if (anthropic) {
+                if (!urlStr.endsWith("/messages")) urlStr = urlStr + "/messages";
+            } else {
+                if (!urlStr.endsWith("/chat/completions")) urlStr = urlStr + "/chat/completions";
+            }
 
             int effectiveMax = Math.max(maxTokens, 8192);
             StringBuilder body = new StringBuilder();
             body.append("{\"model\":").append(jsonEscape(modelId.trim()));
             body.append(",\"stream\":true");
             body.append(",\"max_tokens\":").append(effectiveMax);
-            body.append(",\"messages\":[");
-            for (int i = 0; i < history.size(); i++) {
-                Turn t = history.get(i);
-                if (i > 0) body.append(',');
-                if (t.imageBase64 != null && !t.imageBase64.isEmpty()) {
-                    body.append("{\"role\":").append(jsonEscape(t.role))
-                        .append(",\"content\":[{\"type\":\"text\",\"text\":").append(jsonEscape(t.content))
-                        .append("},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
-                        .append(t.imageBase64).append("\"}}]}");
-                } else {
-                    body.append("{\"role\":").append(jsonEscape(t.role))
-                        .append(",\"content\":").append(jsonEscape(t.content)).append('}');
+            if (anthropic) {
+                String sysPrompt = "";
+                for (Turn t : history) {
+                    if ("system".equals(t.role)) { sysPrompt = t.content; break; }
                 }
+                if (!sysPrompt.isEmpty()) body.append(",\"system\":").append(jsonEscape(sysPrompt));
+                body.append(",\"messages\":[");
+                boolean first = true;
+                for (Turn t : history) {
+                    if ("system".equals(t.role)) continue;
+                    if (!first) body.append(',');
+                    first = false;
+                    if (t.imageBase64 != null && !t.imageBase64.isEmpty()) {
+                        body.append("{\"role\":").append(jsonEscape(t.role))
+                            .append(",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"")
+                            .append(t.imageBase64)
+                            .append("\"}},{\"type\":\"text\",\"text\":").append(jsonEscape(t.content)).append("}]}");
+                    } else {
+                        body.append("{\"role\":").append(jsonEscape(t.role))
+                            .append(",\"content\":").append(jsonEscape(t.content)).append('}');
+                    }
+                }
+                body.append("]}");
+            } else {
+                body.append(",\"messages\":[");
+                for (int i = 0; i < history.size(); i++) {
+                    Turn t = history.get(i);
+                    if (i > 0) body.append(',');
+                    if (t.imageBase64 != null && !t.imageBase64.isEmpty()) {
+                        body.append("{\"role\":").append(jsonEscape(t.role))
+                            .append(",\"content\":[{\"type\":\"text\",\"text\":").append(jsonEscape(t.content))
+                            .append("},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
+                            .append(t.imageBase64).append("\"}}]}");
+                    } else {
+                        body.append("{\"role\":").append(jsonEscape(t.role))
+                            .append(",\"content\":").append(jsonEscape(t.content)).append('}');
+                    }
+                }
+                body.append("]}");
             }
-            body.append("]}");
 
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
@@ -166,7 +218,12 @@ public class CloudClient {
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             conn.setRequestProperty("Accept", "text/event-stream");
             if (apiKey != null && !apiKey.trim().isEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
+                if (anthropic) {
+                    conn.setRequestProperty("x-api-key", apiKey.trim());
+                    conn.setRequestProperty("anthropic-version", "2023-06-01");
+                } else {
+                    conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
+                }
             }
             conn.setRequestProperty("HTTP-Referer", "https://orbit.local");
             conn.setRequestProperty("X-Title", "Orbit Android");

@@ -207,6 +207,11 @@ public class KokoroTts {
                 if (!playedAny && !stopped && fallback != null) fallback.run();
             } finally {
                 speaking = false;
+                if (at != null) {
+                    try { at.stop(); } catch (Exception ignored) {}
+                    try { at.release(); } catch (Exception ignored) {}
+                    if (track == at) track = null;
+                }
             }
         });
     }

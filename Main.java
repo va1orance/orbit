@@ -40,6 +40,14 @@ public class Main extends Activity {
     final String[] routeLabels = {"Hybrid (Auto)", "Local only", "Cloud only"};
     final String[] layerLabels = {"All", "24", "16", "8", "4"};
     final String[] wakeSensLabels = {"Strict (fewest false triggers)", "Balanced (recommended)", "Sensitive"};
+    final String[] providerPresets = {
+        "Keep current",
+        "OpenRouter (API Key)",
+        "Anthropic Direct (Claude API)",
+        "OpenAI Direct (API Key)",
+        "Google Gemini (API Key)",
+        "Termux / Subscription CLI Bridge (Claude / Codex / Gemini)"
+    };
     final int[] layerValues = {-1, 24, 16, 8, 4};
 
     SharedPreferences prefs;
@@ -55,7 +63,7 @@ public class Main extends Activity {
     List<CloudClient.Turn> turns = new ArrayList<>();
     AtomicBoolean cloudCancel = new AtomicBoolean(false);
     public static volatile boolean mainForeground = false;
-    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, localWakeWord, xiaoaiBridge, wakeIgnoreSpeaker, btVoiceMic, btWakeMic, listening, voiceTurn, activeCloud, pendingVoiceLaunch;
+    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, localWakeWord, xiaoaiBridge, wakeIgnoreSpeaker, wakeScreenOffSaver, btVoiceMic, btWakeMic, listening, voiceTurn, activeCloud, pendingVoiceLaunch;
     SpeechRecognizer recognizer;
     TextToSpeech tts;
     boolean ttsReady;
@@ -308,12 +316,12 @@ public class Main extends Activity {
         gpuLayers = prefs.getInt("ngl", -1);
         routeMode = prefs.getInt("route", 0);
         cloudUrl = prefs.getString("cloud_url", "https://openrouter.ai/api/v1");
-        cloudKey = prefs.getString("cloud_key", "");
+        cloudKey = SecurePrefs.getSecret(prefs, "cloud_key");
         cloudModel = prefs.getString("cloud_model", "google/gemini-2.5-flash");
-        firecrawlKey = prefs.getString("firecrawl_key", "");
+        firecrawlKey = SecurePrefs.getSecret(prefs, "firecrawl_key");
         searxUrl = prefs.getString("searx_url", "");
         crawl4aiUrl = prefs.getString("crawl4ai_url", "");
-        crawl4aiKey = prefs.getString("crawl4ai_key", "");
+        crawl4aiKey = SecurePrefs.getSecret(prefs, "crawl4ai_key");
         kokoroSpeaker = prefs.getInt("kokoro_speaker", 1); // af_bella
         wakeSensitivity = prefs.getInt("wake_sensitivity", 1);
         thinking = prefs.getBoolean("think", false);
@@ -326,6 +334,7 @@ public class Main extends Activity {
         localWakeWord = prefs.getBoolean("local_wake_word", true);
         xiaoaiBridge = prefs.getBoolean("xiaoai_bridge", false);
         wakeIgnoreSpeaker = prefs.getBoolean("wake_ignore_speaker", true);
+        wakeScreenOffSaver = prefs.getBoolean("wake_screen_off_saver", true);
         btVoiceMic = prefs.getBoolean("bt_voice_mic", true);
         btWakeMic = prefs.getBoolean("bt_wake_mic", false);
         if (localWakeWord && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -523,9 +532,16 @@ public class Main extends Activity {
         if (intent == null) return;
         String autoPrompt = intent.getStringExtra("orbit_prompt");
         if (autoPrompt != null && !autoPrompt.trim().isEmpty()) {
-            boolean forceCloud = intent.getBooleanExtra("orbit_cloud", false);
+            // Security: require Orbit's internal 256-bit IPC token so third-party apps cannot inject prompts
+            String tok = intent.getStringExtra("orbit_internal_token");
+            String expected = SecurePrefs.getInternalToken(this);
             intent.removeExtra("orbit_prompt");
             intent.removeExtra("orbit_cloud");
+            intent.removeExtra("orbit_internal_token");
+            if (tok == null || !tok.equals(expected)) {
+                return;
+            }
+            boolean forceCloud = intent.getBooleanExtra("orbit_cloud", false);
             final String fp = autoPrompt.trim();
             root.postDelayed(() -> {
                 if (!busy) startWithPrompt(false, fp, forceCloud);
@@ -728,7 +744,7 @@ public class Main extends Activity {
     void refreshChrome() {
         model.setText(path.isEmpty() ? "+  Import a GGUF model" : name + "   ▾");
         String btTag = BluetoothAudioHelper.isBluetoothAudioConnected(this) ? "  ·  BT" : "";
-        routePill.setText((routeMode == 2 ? "CLOUD AGENT  ·  v3.0" : (hasCloud() && routeMode == 0 ? "HYBRID AGENT OS  ·  v3.0" : "ON-DEVICE AGENT  ·  v3.0")) + btTag);
+        routePill.setText((routeMode == 2 ? "CLOUD AGENT  ·  v3.1" : (hasCloud() && routeMode == 0 ? "HYBRID AGENT OS  ·  v3.1" : "ON-DEVICE AGENT  ·  v3.1")) + btTag);
         status.setText(profile());
     }
 
@@ -1159,11 +1175,29 @@ public class Main extends Activity {
         LinearLayout l = line(false);
         l.setPadding(dp(22), dp(8), dp(22), dp(8));
 
-        sectionHeader(l, "HYBRID CLOUD ROUTING");
+        sectionHeader(l, "HYBRID CLOUD & SUBSCRIPTION BRIDGE");
         Spinner rm = options(l, "Routing mode", routeLabels, routeLabels[routeMode]);
-        EditText cu = field(l, "OpenAI / OpenRouter Base URL", cloudUrl, "https://openrouter.ai/api/v1", false);
-        EditText ck = field(l, "API Key", cloudKey, "sk-or-v1-...", true);
-        EditText cm = field(l, "Cloud Model ID", cloudModel, "google/gemini-2.5-flash", false);
+        Spinner presetSp = options(l, "Quick Provider Preset (optional)", providerPresets, providerPresets[0]);
+        EditText cu = field(l, "API / Subscription Bridge Base URL", cloudUrl, "https://openrouter.ai/api/v1", false);
+        EditText ck = field(l, "API Key / Bridge Token (Keystore AES-256 encrypted)", cloudKey, "sk-...", true);
+        EditText cm = field(l, "Model ID (e.g. claude-cli, codex-cli, gemini-cli)", cloudModel, "google/gemini-2.5-flash", false);
+        presetSp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (pos == 1) { cu.setText("https://openrouter.ai/api/v1"); cm.setText("google/gemini-2.5-flash"); }
+                else if (pos == 2) { cu.setText("https://api.anthropic.com/v1"); cm.setText("claude-sonnet-4-20250514"); }
+                else if (pos == 3) { cu.setText("https://api.openai.com/v1"); cm.setText("gpt-4.1-mini"); }
+                else if (pos == 4) { cu.setText("https://generativelanguage.googleapis.com/v1beta/openai"); cm.setText("gemini-2.5-flash"); }
+                else if (pos == 5) { cu.setText("http://127.0.0.1:8787/v1"); cm.setText("claude-cli"); }
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        gap(l, 4);
+        l.addView(chip("Copy Termux Subscription Bridge Cmd", cSecondaryContainer, cOnPrimaryContainer, 0, () -> {
+            String cmd = "pkg install -y nodejs-lts && curl -fsSLO https://raw.githubusercontent.com/va1orance/orbit/main/scripts/orbit-cli-bridge.mjs && node orbit-cli-bridge.mjs";
+            android.content.ClipboardManager cbm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cbm != null) cbm.setPrimaryClip(ClipData.newPlainText("Orbit Bridge", cmd));
+            note("Copied Termux bridge command! Paste in Termux, then paste its Bearer Token here.");
+        }));
 
         sectionHeader(l, "WEB, BROWSER & RESEARCH APIS (FREE DEFAULTS BUILT IN)");
         l.addView(text("DuckDuckGo Search + Jina Reader (JS→Markdown) work free with zero keys. Add Firecrawl or your self-hosted SearXNG/Crawl4AI below if desired:", 12, cOnSurfaceVar, false));
@@ -1234,6 +1268,11 @@ public class Main extends Activity {
         wis.setChecked(wakeIgnoreSpeaker);
         l.addView(wis);
 
+        CheckBox wsos = new CheckBox(this);
+        wsos.setText("Pause wake word when screen is off on battery (0% idle drain; Power/BT still wakes)");
+        wsos.setChecked(wakeScreenOffSaver);
+        l.addView(wsos);
+
         CheckBox bvm = new CheckBox(this);
         bvm.setText("Use Bluetooth headset mic for voice input & BT button");
         bvm.setChecked(btVoiceMic);
@@ -1263,7 +1302,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v3.0")
+            .setTitle("Orbit Settings  ·  v3.1")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
@@ -1292,19 +1331,20 @@ public class Main extends Activity {
                 speakReplies = spk.isChecked();
                 localWakeWord = lww.isChecked();
                 wakeIgnoreSpeaker = wis.isChecked();
+                wakeScreenOffSaver = wsos.isChecked();
                 btVoiceMic = bvm.isChecked();
                 btWakeMic = bwm.isChecked();
                 xiaoaiBridge = xb.isChecked();
                 crashedMode = "";
+                SecurePrefs.putSecret(prefs, "cloud_key", cloudKey);
+                SecurePrefs.putSecret(prefs, "firecrawl_key", firecrawlKey);
+                SecurePrefs.putSecret(prefs, "crawl4ai_key", crawl4aiKey);
                 prefs.edit()
                     .putInt("route", routeMode)
                     .putString("cloud_url", cloudUrl)
-                    .putString("cloud_key", cloudKey)
                     .putString("cloud_model", cloudModel)
-                    .putString("firecrawl_key", firecrawlKey)
                     .putString("searx_url", searxUrl)
                     .putString("crawl4ai_url", crawl4aiUrl)
-                    .putString("crawl4ai_key", crawl4aiKey)
                     .putInt("kokoro_speaker", kokoroSpeaker)
                     .putInt("wake_sensitivity", wakeSensitivity)
                     .putInt("mode", mode)
@@ -1321,6 +1361,7 @@ public class Main extends Activity {
                     .putBoolean("tts", speakReplies)
                     .putBoolean("local_wake_word", localWakeWord)
                     .putBoolean("wake_ignore_speaker", wakeIgnoreSpeaker)
+                    .putBoolean("wake_screen_off_saver", wakeScreenOffSaver)
                     .putBoolean("bt_voice_mic", btVoiceMic)
                     .putBoolean("bt_wake_mic", btWakeMic)
                     .putBoolean("xiaoai_bridge", xiaoaiBridge)

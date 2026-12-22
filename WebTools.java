@@ -22,7 +22,7 @@ public class WebTools {
         if (query == null || query.trim().isEmpty()) return "Missing search query";
         limit = Math.max(1, Math.min(limit, 8));
         SharedPreferences prefs = ctx.getSharedPreferences("orbit", 0);
-        String firecrawlKey = prefs.getString("firecrawl_key", "").trim();
+        String firecrawlKey = SecurePrefs.getSecret(prefs, "firecrawl_key").trim();
         String searxUrl = prefs.getString("searx_url", "").trim();
 
         // 1. Firecrawl Search (if API key configured)
@@ -142,11 +142,12 @@ public class WebTools {
         if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
             targetUrl = "https://" + targetUrl;
         }
+        if (!isSafePublicOrLanUrl(targetUrl)) return "Blocked unsafe URL scheme or metadata address";
         maxChars = Math.max(500, Math.min(maxChars, 12000));
         SharedPreferences prefs = ctx.getSharedPreferences("orbit", 0);
-        String firecrawlKey = prefs.getString("firecrawl_key", "").trim();
+        String firecrawlKey = SecurePrefs.getSecret(prefs, "firecrawl_key").trim();
         String crawl4aiUrl = prefs.getString("crawl4ai_url", "").trim();
-        String crawl4aiKey = prefs.getString("crawl4ai_key", "").trim();
+        String crawl4aiKey = SecurePrefs.getSecret(prefs, "crawl4ai_key").trim();
 
         // 1. Firecrawl /v1/scrape (if API key configured)
         if (!firecrawlKey.isEmpty()) {
@@ -208,6 +209,7 @@ public class WebTools {
 
     public static String httpRequest(String method, String urlStr, JSONObject headersObj, String bodyStr) {
         if (urlStr == null || urlStr.trim().isEmpty()) return "Missing URL";
+        if (!isSafePublicOrLanUrl(urlStr.trim())) return "Blocked unsafe URL scheme or metadata address";
         method = (method == null || method.isEmpty()) ? "GET" : method.toUpperCase(Locale.US);
         Map<String, String> hdrs = new HashMap<>();
         if (headersObj != null) {
@@ -222,6 +224,21 @@ public class WebTools {
             return truncate(resp, 6000);
         } catch (Exception ex) {
             return "HTTP error: " + ex.getMessage();
+        }
+    }
+
+    /** Blocks non-HTTP(S) schemes and cloud metadata SSRF targets (169.254.x.x / metadata.google.internal). */
+    public static boolean isSafePublicOrLanUrl(String urlStr) {
+        try {
+            URL u = new URL(urlStr);
+            String proto = u.getProtocol().toLowerCase(Locale.US);
+            if (!"http".equals(proto) && !"https".equals(proto)) return false;
+            String host = u.getHost().toLowerCase(Locale.US);
+            if (host.isEmpty() || host.startsWith("169.254.") || host.equals("metadata.google.internal")
+                || host.equals("0.0.0.0") || host.equals("[::]")) return false;
+            return true;
+        } catch (Exception e) {
+            return false;
         }
     }
 
