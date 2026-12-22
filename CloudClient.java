@@ -136,7 +136,7 @@ public class CloudClient {
             while (urlStr.endsWith("/")) urlStr = urlStr.substring(0, urlStr.length() - 1);
             if (!urlStr.endsWith("/chat/completions")) urlStr = urlStr + "/chat/completions";
 
-            int effectiveMax = Math.max(maxTokens, 2048);
+            int effectiveMax = Math.max(maxTokens, 8192);
             StringBuilder body = new StringBuilder();
             body.append("{\"model\":").append(jsonEscape(modelId.trim()));
             body.append(",\"stream\":true");
