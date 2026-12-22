@@ -38,7 +38,10 @@ public class CloudClient {
         "ability", "automate", "automation", "macro", "workflow",
         "and then", "then tap", "then click", "then type", "then scroll", "on my screen", "check my screen",
         "likes list", "liked songs", "playlist", "from my ",
-        "history", "based on", "recommend", "youtube", "video", "watch", "browse", "look at", "see my"
+        "history", "based on", "recommend", "youtube", "video", "watch", "browse", "look at", "see my",
+        "search the web", "look up", "find online", "weather", "price of", "stock", "scrape", "fetch",
+        "remember that", "save to memory", "my memory", "skill", "schedule", "remind me", "every day",
+        "briefing", "write a file", "read file", "workspace", "api", "json", "website", "webpage"
     };
 
     /** Returns true if the prompt should route to the cloud model in Hybrid mode. */

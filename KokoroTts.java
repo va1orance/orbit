@@ -28,6 +28,9 @@ public class KokoroTts {
     private static volatile OfflineTts engine;
     private static volatile AudioTrack track;
     private static volatile boolean stopped = false;
+    private static volatile boolean speaking = false;
+
+    public static boolean isSpeaking() { return speaking; }
 
     public static File modelDir(Context ctx) {
         File ext = ctx.getExternalFilesDir("kokoro");
@@ -72,6 +75,7 @@ public class KokoroTts {
 
     public static void stop() {
         stopped = true;
+        speaking = false;
         AudioTrack t = track;
         track = null;
         if (t != null) {
@@ -147,6 +151,7 @@ public class KokoroTts {
         final String clean = normalizeForLexicon(trimmed);
         final int sid = Math.max(0, Math.min(speakerId, VOICE_LABELS.length - 1));
         exec.execute(() -> {
+            speaking = true;
             AudioTrack at = null;
             boolean playedAny = false;
             try {
@@ -200,6 +205,8 @@ public class KokoroTts {
             } catch (Throwable ex) {
                 Log.e("KokoroTts", "Kokoro synthesis error: " + ex, ex);
                 if (!playedAny && !stopped && fallback != null) fallback.run();
+            } finally {
+                speaking = false;
             }
         });
     }

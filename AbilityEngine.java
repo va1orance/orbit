@@ -11,6 +11,7 @@ import android.provider.*;
 import android.view.KeyEvent;
 import org.json.*;
 import java.io.*;
+import java.text.SimpleDateFormat;
 import java.util.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -150,64 +151,70 @@ public class AbilityEngine {
         return map;
     }
 
-    /** Generates or refreshes AGENT.md so the model always has an up-to-date phone control reference. */
+    /** Generates or refreshes AGENT.md so the model always has an up-to-date Hermes/OpenClaw phone agent reference. */
     public static void syncAgentMd(Context ctx) {
+        SkillStore.ensureDefaults(ctx);
         File f = agentMdFile(ctx);
         StringBuilder md = new StringBuilder();
-        md.append("# Orbit Phone Agent Playbook (AGENT.md)\n\n");
-        md.append("You are Orbit, an on-device + hybrid Android assistant on Xiaomi 14 Pro (HyperOS).\n\n");
-        md.append("## Built-in Phone Control Tools (`[[TOOL]]...[[/TOOL]]`)\n");
-        md.append("Invoke any built-in tool directly by outputting:\n");
+        md.append("# Orbit Mobile Agent OS Playbook (AGENT.md — v3.0)\n\n");
+        md.append("You are Orbit, a Hermes/OpenClaw-class autonomous personal AI agent running on Xiaomi 14 Pro (HyperOS).\n");
+        md.append("Current local time: ").append(new SimpleDateFormat("EEE, MMM d yyyy HH:mm", Locale.US).format(new Date())).append("\n\n");
+        md.append("## Built-in Agent Tools (`[[TOOL]]...[[/TOOL]]`)\n");
+        md.append("Invoke any tool by outputting:\n");
         md.append("```json\n[[TOOL]]\n{\"tool\":\"<name>\", ...args}\n[[/TOOL]]\n```\n");
+        md.append("### Web, Browser & APIs (Results automatically feed back to you!)\n");
+        md.append("- `web_search`: `{\"tool\":\"web_search\",\"query\":\"latest Snapdragon 8 Elite benchmarks\",\"limit\":5}` (returns real search results + URLs + snippets via Firecrawl / SearXNG / DuckDuckGo)\n");
+        md.append("- `web_fetch`: `{\"tool\":\"web_fetch\",\"url\":\"https://example.com\"}` (fetches any webpage as clean Markdown via Firecrawl / Crawl4AI / Jina Reader)\n");
+        md.append("- `browser_open`: `{\"tool\":\"browser_open\",\"url\":\"https://example.com\"}` (opens a webpage visibly for the user)\n");
+        md.append("- `http_request`: `{\"tool\":\"http_request\",\"method\":\"GET|POST\",\"url\":\"...\",\"headers\":{},\"body\":\"\"}` (calls REST/JSON APIs)\n");
+        md.append("### Persistent Memory & Skills (Hermes / OpenClaw)\n");
+        md.append("- `memory_save`: `{\"tool\":\"memory_save\",\"key\":\"home_city\",\"content\":\"San Diego, CA\",\"category\":\"user\"}`\n");
+        md.append("- `memory_search`: `{\"tool\":\"memory_search\",\"query\":\"city\"}`\n");
+        md.append("- `memory_delete`: `{\"tool\":\"memory_delete\",\"key\":\"home_city\"}`\n");
+        md.append("- `skill_list`: `{\"tool\":\"skill_list\"}`\n");
+        md.append("- `skill_read`: `{\"tool\":\"skill_read\",\"name\":\"deep-research\"}` (loads full SKILL.md playbook)\n");
+        md.append("- `skill_create`: `{\"tool\":\"skill_create\",\"slug\":\"my-skill\",\"name\":\"My Skill\",\"description\":\"...\",\"instructions\":\"...\"}`\n");
+        md.append("- `skill_delete`: `{\"tool\":\"skill_delete\",\"name\":\"my-skill\"}`\n");
+        md.append("### Scheduling, Workspace, Clipboard & Device Intelligence\n");
+        md.append("- `schedule_task`: `{\"tool\":\"schedule_task\",\"title\":\"Morning Brief\",\"prompt\":\"Give me my morning briefing\",\"delay_minutes\":60,\"repeat_minutes\":0}`\n");
+        md.append("- `list_schedules`: `{\"tool\":\"list_schedules\"}`  |  `cancel_schedule`: `{\"tool\":\"cancel_schedule\",\"id\":\"job_123\"}`\n");
+        md.append("- `file_write`: `{\"tool\":\"file_write\",\"path\":\"notes/todo.md\",\"content\":\"...\"}`  |  `file_read`: `{\"tool\":\"file_read\",\"path\":\"notes/todo.md\"}`  |  `file_list`: `{\"tool\":\"file_list\"}`\n");
+        md.append("- `clipboard_read`: `{\"tool\":\"clipboard_read\"}`  |  `clipboard_write`: `{\"tool\":\"clipboard_write\",\"text\":\"...\"}`\n");
+        md.append("- `get_device_state`: `{\"tool\":\"get_device_state\"}` (battery %, charging, Bluetooth headset, volume, time, foreground app)\n");
+        md.append("- `calculate`: `{\"tool\":\"calculate\",\"expr\":\"(42 * 1.085) + 15\"}` (exact math evaluator)\n");
+        md.append("### Phone Control & Vision UI Automation\n");
         md.append("- `play_music`: `{\"tool\":\"play_music\",\"query\":\"liked songs\"}` (plays Spotify Liked Songs directly) or `{\"tool\":\"play_music\",\"query\":\"song or artist\"}` (NEVER use `web_search` to play music!)\n");
         md.append("- `media_control`: `{\"tool\":\"media_control\",\"cmd\":\"play|pause|toggle|next|previous\"}`\n");
         md.append("- `set_volume`: `{\"tool\":\"set_volume\",\"level\":50}` (0-100, or `\"cmd\":\"up|down|mute\"`)\n");
-        md.append("- `set_timer`: `{\"tool\":\"set_timer\",\"seconds\":300,\"label\":\"Pasta\"}`\n");
-        md.append("- `set_alarm`: `{\"tool\":\"set_alarm\",\"hour\":7,\"minute\":30,\"label\":\"Wake up\"}`\n");
-        md.append("- `navigate`: `{\"tool\":\"navigate\",\"destination\":\"UCSD Geisel Library\"}`\n");
-        md.append("- `open_app`: `{\"tool\":\"open_app\",\"app\":\"Spotify\"}` (matches app name or package)\n");
-        md.append("- `flashlight`: `{\"tool\":\"flashlight\",\"state\":\"on|off|toggle\"}`\n");
-        md.append("- `send_sms`: `{\"tool\":\"send_sms\",\"to\":\"5551234567\",\"body\":\"On my way\"}`\n");
-        md.append("- `call`: `{\"tool\":\"call\",\"number\":\"5551234567\"}`\n");
-        md.append("- `web_search`: `{\"tool\":\"web_search\",\"query\":\"weather San Diego\"}`\n");
-        md.append("- `calendar_event`: `{\"tool\":\"calendar_event\",\"title\":\"Study session\",\"description\":\"Library\"}`\n");
-        md.append("- `ui_click`: `{\"tool\":\"ui_click\",\"text\":\"Play\"}` (or `\"id\":\"view_id\"` — taps any UI element natively)\n");
-        md.append("- `ui_tap`: `{\"tool\":\"ui_tap\",\"x\":720,\"y\":1450}` (taps exact screen coordinates `(x,y)` shown in `[Live Screen]`)\n");
-        md.append("- `ui_type`: `{\"tool\":\"ui_type\",\"text\":\"hello\",\"target\":\"search\"}` (types into focused/matching input)\n");
-        md.append("- `ui_swipe`: `{\"tool\":\"ui_swipe\",\"direction\":\"up|down|left|right\"}` (scrolls or swipes the screen)\n");
-        md.append("- `ui_global`: `{\"tool\":\"ui_global\",\"action\":\"home|back|recents|notifications|quick_settings|lock_screen|screenshot\"}`\n");
-        md.append("- `wait`: `{\"tool\":\"wait\",\"ms\":800}` (pauses briefly for an app/UI to load)\n");
-        md.append("- `list_apps`: `{\"tool\":\"list_apps\",\"filter\":\"optional\"}` (lists installed apps on this phone)\n");
-        md.append("- `see_screen` / `read_screen`: `{\"tool\":\"see_screen\"}` (captures a LIVE SCREENSHOT + clickable UI tree with exact `(x,y)` coordinates)\n\n");
+        md.append("- `set_timer`: `{\"tool\":\"set_timer\",\"seconds\":300,\"label\":\"Pasta\"}`  |  `set_alarm`: `{\"tool\":\"set_alarm\",\"hour\":7,\"minute\":30,\"label\":\"Wake up\"}`\n");
+        md.append("- `navigate`: `{\"tool\":\"navigate\",\"destination\":\"UCSD Geisel Library\"}`  |  `open_app`: `{\"tool\":\"open_app\",\"app\":\"Spotify\"}`  |  `list_apps`: `{\"tool\":\"list_apps\",\"filter\":\"\"}`\n");
+        md.append("- `flashlight`: `{\"tool\":\"flashlight\",\"state\":\"on|off|toggle\"}`  |  `send_sms`: `{\"tool\":\"send_sms\",\"to\":\"...\",\"body\":\"...\"}`  |  `call`: `{\"tool\":\"call\",\"number\":\"...\"}`  |  `calendar_event`: `{\"tool\":\"calendar_event\",\"title\":\"...\",\"description\":\"...\"}`\n");
+        md.append("- `see_screen` / `read_screen`: `{\"tool\":\"see_screen\"}` (captures LIVE SCREENSHOT + `(x,y)` UI tree)\n");
+        md.append("- `ui_click`: `{\"tool\":\"ui_click\",\"text\":\"Play\"}`  |  `ui_tap`: `{\"tool\":\"ui_tap\",\"x\":720,\"y\":1450}`  |  `ui_type`: `{\"tool\":\"ui_type\",\"text\":\"...\",\"target\":\"...\"}`  |  `ui_swipe`: `{\"tool\":\"ui_swipe\",\"direction\":\"up|down|left|right\"}`  |  `ui_global`: `{\"tool\":\"ui_global\",\"action\":\"home|back|recents|notifications|quick_settings|lock_screen|screenshot\"}`  |  `wait`: `{\"tool\":\"wait\",\"ms\":800}`\n\n");
 
-        md.append("## Live Screen-Watching & Multi-Step Agent Execution (up to 8 steps)\n");
-        md.append("- Every time you end a turn with `[[CONTINUE]]` (or call `see_screen`/`read_screen`), Orbit captures BOTH a **live screenshot** of the phone AND the interactive UI element list with exact `(x,y)` coordinates, then feeds them back to you.\n");
-        md.append("- Look at the screenshot AND the `(x,y)` coordinates to decide your next tap (`ui_click` or `ui_tap(x,y)`), scroll (`ui_swipe`), or type (`ui_type`). NEVER repeat the exact same action twice if the screen didn't change.\n");
-        md.append("- App tips: For **YouTube**, open `YouTube`, check `You` (bottom right tab) → `History` to see watch history, or pick a matching video from Home/Search and tap it! For **Spotify**, always tap `Your Library` first before `Liked Songs` so you open the user's own Liked Songs.\n");
-        md.append("- Once the user's full goal is achieved (e.g. the video or song is playing), omit `[[CONTINUE]]` and reply concisely.\n\n");
+        md.append("## Autonomous Multi-Step Execution (up to 10 steps)\n");
+        md.append("- Information tools (`web_search`, `web_fetch`, `http_request`, `memory_search`, `skill_read`, `file_read`, `get_device_state`, `calculate`, `clipboard_read`, `list_schedules`) automatically feed their results back to you so you can reason and synthesize a final answer.\n");
+        md.append("- For UI automation, end a turn with `[[CONTINUE]]` (or call `see_screen`) to receive a live screenshot + `(x,y)` coordinates. NEVER repeat the exact same failed action twice.\n");
+        md.append("- Once the user's goal is fully satisfied, omit `[[CONTINUE]]` and reply concisely.\n\n");
 
-        md.append("## Self-Extending Native Orbit Macros (Zero External Apps)\n");
-        md.append("If the user asks for something not covered above, CREATE a reusable native macro:\n");
-        md.append("```json\n[[CREATE_ABILITY]]\n");
-        md.append("{\"name\":\"short_id\",\"description\":\"what it does\",\"kind\":\"macro\",\"steps\":[");
-        md.append("{\"type\":\"launch_app\",\"app\":\"Spotify\"},{\"type\":\"wait_for_text\",\"text\":\"Liked Songs\"},");
-        md.append("{\"type\":\"click_text\",\"text\":\"Liked Songs\"}]}\n[[/CREATE_ABILITY]]\n```\n");
-        md.append("Supported native `macro` step types (use `{{par1}}` / `{{par2}}` for parameters): `launch_app` (`app` or `pkg`), `wait` (`ms`), `wait_for_text` (`text`, `timeout_ms`), `click_text` (`text`), `click_id` (`id`), `type_text` (`text`, optional `target`), `tap` (`x`,`y`), `swipe` (`x1`,`y1`,`x2`,`y2`,`ms`), `global` (`action`: home/back/recents/notifications/quick_settings/lock_screen/screenshot), `url` (`url`), `toast` (`text`).\n");
-        md.append("Or use `kind: \"intent\"` (`action`, `uri`, `pkg`) for direct Android intents.\n");
-        md.append("To run a saved ability: `[[RUN_ABILITY]]{\"name\":\"<name>\",\"par1\":\"opt\"}[[/RUN_ABILITY]]`.\n\n");
+        md.append("## Self-Extending Native Orbit Macros (`[[CREATE_ABILITY]]`)\n");
+        md.append("Create reusable native macros with `[[CREATE_ABILITY]]{\"name\":\"...\",\"description\":\"...\",\"kind\":\"macro\",\"steps\":[...]}[[/CREATE_ABILITY]]` (step types: `launch_app`, `wait`, `wait_for_text`, `click_text`, `click_id`, `type_text`, `tap`, `swipe`, `global`, `url`, `toast`) and run with `[[RUN_ABILITY]]{\"name\":\"...\"}[[/RUN_ABILITY]]`.\n");
+
+        md.append(MemoryStore.promptBlock(ctx, 20));
+        md.append(SkillStore.promptBlock(ctx));
 
         List<Ability> saved = loadAll(ctx);
-        md.append("## Saved Custom Abilities (").append(saved.size()).append(")\n");
+        md.append("\n## Saved Custom Macros (").append(saved.size()).append(")\n");
         if (saved.isEmpty()) md.append("- *(none yet)*\n");
         else for (Ability a : saved) {
             md.append("- `").append(a.name).append("` (").append(a.kind).append("): ").append(a.description).append("\n");
         }
 
-        md.append("\n## Key Installed Apps on This Phone\n");
+        md.append("\n## Key Installed Apps\n");
         Map<String, String> apps = installedApps(ctx);
         int count = 0;
         for (Map.Entry<String, String> e : apps.entrySet()) {
-            if (count++ >= 40) break;
+            if (count++ >= 36) break;
             md.append("- ").append(e.getKey()).append(": `").append(e.getValue()).append("`\n");
         }
 
@@ -230,17 +237,22 @@ public class AbilityEngine {
 
     public static String systemPrompt(Context ctx, boolean compact) {
         if (!compact) {
+            syncAgentMd(ctx);
             String full = readAgentMd(ctx);
             if (!full.isEmpty()) return full + "\nKeep replies concise, friendly, and directly helpful.";
         }
-        // Compact prompt with 1-shot example for fast on-device micro-models (4/4 tool-calling on LFM3-1.7B & Qwen3.5-2B)
+        // Compact prompt for fast on-device Hexagon NPU models (Qwen3.5-2B / 4B)
         StringBuilder sb = new StringBuilder();
-        sb.append("You are Orbit, an Android voice assistant. For normal conversation or questions, reply directly in plain text WITHOUT tools. ONLY call tool(s) using [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]] when the user asks to control the phone. Append [[CONTINUE]] after opening an app/UI action to inspect the screen and continue.\n")
+        sb.append("You are Orbit, an Android voice & phone-control agent. For normal conversation or general knowledge, reply directly in plain text WITHOUT tools. ONLY call tool(s) using [[TOOL]]{\"tool\":\"...\",...}[[/TOOL]] when the user asks to control the phone, search the web, save memory, or inspect device state. Append [[CONTINUE]] after opening an app/UI action to inspect the screen and continue.\n")
           .append("IMPORTANT: For Liked Songs / likes list / favorites, call [[TOOL]]{\"tool\":\"play_music\",\"query\":\"liked songs\"}[[/TOOL]] directly. For a specific song/artist, call [[TOOL]]{\"tool\":\"play_music\",\"query\":\"<song>\"}[[/TOOL]]. NEVER use web_search to play music!\n")
-          .append("Tools: play_music(song_or_artist), media_control(cmd:play|pause|toggle|next|previous), set_volume(level|cmd), ")
-          .append("set_timer(seconds,label), set_alarm(hour,minute,label), navigate(maps_address), open_app(app_name), list_apps(filter), ")
-          .append("flashlight(state:on|off|toggle), send_sms(to,body), call(number), web_search(query), calendar_event(title,description), ")
+          .append("Tools: play_music(query), media_control(cmd:play|pause|toggle|next|previous), set_volume(level|cmd), ")
+          .append("set_timer(seconds,label), set_alarm(hour,minute,label), navigate(destination), open_app(app), list_apps(filter), ")
+          .append("flashlight(state:on|off|toggle), send_sms(to,body), call(number), calendar_event(title,description), ")
+          .append("web_search(query), web_fetch(url), browser_open(url), memory_save(key,content), memory_search(query), ")
+          .append("schedule_task(title,prompt,delay_minutes), get_device_state(), calculate(expr), clipboard_read(), clipboard_write(text), ")
           .append("ui_click(text|id), ui_type(text,target), ui_swipe(direction), ui_global(action), wait(ms), read_screen().\n");
+        String mem = MemoryStore.promptBlock(ctx, 6);
+        if (!mem.isEmpty()) sb.append(mem);
         // Include key installed apps so the local model knows what is actually on the phone
         Map<String, String> apps = installedApps(ctx);
         if (!apps.isEmpty()) {
@@ -330,6 +342,7 @@ public class AbilityEngine {
         ParsedAction res = new ParsedAction();
         boolean wantsContinue = reply.contains("[[CONTINUE]]");
         boolean calledReadScreen = false;
+        boolean calledInfoTool = false;
         boolean touchedUi = false;
         StringBuilder obs = new StringBuilder();
 
@@ -343,10 +356,19 @@ public class AbilityEngine {
                 res.toolName = tname;
                 res.toolArgs = o;
                 String tr = executeBuiltIn(ctx, tname, o);
-                res.toolResults.add(tr);
+                String badgeStr = tr.length() > 140 ? (tr.substring(0, 137) + "…") : tr;
+                res.toolResults.add(tname + ": " + badgeStr.replace("\n", " "));
                 res.actionSig += tname + ":" + o.toString() + ";";
-                obs.append("- ").append(tname).append(": ").append(tr).append("\n");
+                obs.append("### Tool result: ").append(tname).append("\n").append(tr).append("\n\n");
                 if ("read_screen".equals(tname) || "see_screen".equals(tname)) calledReadScreen = true;
+                if ("web_search".equals(tname) || "web_fetch".equals(tname) || "browse_url".equals(tname)
+                    || "http_request".equals(tname) || "memory_search".equals(tname)
+                    || "skill_list".equals(tname) || "skill_read".equals(tname)
+                    || "file_read".equals(tname) || "file_list".equals(tname)
+                    || "clipboard_read".equals(tname) || "get_device_state".equals(tname)
+                    || "calculate".equals(tname) || "list_apps".equals(tname) || "list_schedules".equals(tname)) {
+                    calledInfoTool = true;
+                }
                 if ("open_app".equals(tname) || "ui_click".equals(tname) || "ui_tap".equals(tname)
                     || "ui_type".equals(tname) || "ui_swipe".equals(tname) || "ui_global".equals(tname)) {
                     touchedUi = true;
@@ -364,9 +386,9 @@ public class AbilityEngine {
         if (!res.toolResults.isEmpty()) {
             res.toolResult = String.join("  ·  ", res.toolResults);
         }
-        if (calledReadScreen || wantsContinue) {
+        if (calledReadScreen || wantsContinue || calledInfoTool) {
             res.needsFollowUp = true;
-            if (OrbitAutomationService.isRunning()) {
+            if ((calledReadScreen || wantsContinue) && OrbitAutomationService.isRunning()) {
                 if (touchedUi) {
                     try { Thread.sleep(1300); } catch (InterruptedException ignored) {}
                 }
@@ -533,10 +555,94 @@ public class AbilityEngine {
                 }
                 case "web_search": {
                     String q = args.optString("query", "").trim();
-                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q)));
+                    int lim = args.optInt("limit", 5);
+                    return WebTools.search(ctx, q, lim);
+                }
+                case "web_fetch":
+                case "browse_url":
+                case "fetch_url": {
+                    String url = args.optString("url", args.optString("uri", "")).trim();
+                    int maxC = args.optInt("max_chars", 6000);
+                    return WebTools.fetchUrl(ctx, url, maxC);
+                }
+                case "browser_open": {
+                    String url = args.optString("url", args.optString("uri", "")).trim();
+                    if (url.isEmpty()) return "Missing URL";
+                    if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
+                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     ctx.startActivity(i);
-                    return "Searching: " + q;
+                    return "Opened in browser: " + url;
+                }
+                case "http_request": {
+                    return WebTools.httpRequest(
+                        args.optString("method", "GET"),
+                        args.optString("url", ""),
+                        args.optJSONObject("headers"),
+                        args.optString("body", ""));
+                }
+                case "memory_save": {
+                    return MemoryStore.save(ctx, args.optString("key", ""), args.optString("content", ""), args.optString("category", "user"));
+                }
+                case "memory_search": {
+                    return MemoryStore.search(ctx, args.optString("query", ""));
+                }
+                case "memory_delete": {
+                    return MemoryStore.delete(ctx, args.optString("key", ""));
+                }
+                case "skill_list": {
+                    List<SkillStore.Skill> sk = SkillStore.listAll(ctx);
+                    if (sk.isEmpty()) return "No skills installed.";
+                    StringBuilder sb = new StringBuilder("Installed skills (" + sk.size() + "):\n");
+                    for (SkillStore.Skill s : sk) sb.append("- ").append(s.slug).append(": ").append(s.description).append("\n");
+                    return sb.toString().trim();
+                }
+                case "skill_read": {
+                    return SkillStore.read(ctx, args.optString("name", args.optString("slug", "")));
+                }
+                case "skill_create": {
+                    return SkillStore.create(ctx,
+                        args.optString("slug", ""),
+                        args.optString("name", ""),
+                        args.optString("description", ""),
+                        args.optString("instructions", args.optString("body", "")));
+                }
+                case "skill_delete": {
+                    return SkillStore.delete(ctx, args.optString("name", args.optString("slug", "")));
+                }
+                case "schedule_task": {
+                    return ScheduleEngine.schedule(ctx,
+                        args.optString("title", "Orbit Task"),
+                        args.optString("prompt", ""),
+                        args.optLong("delay_minutes", 5),
+                        args.optLong("repeat_minutes", 0));
+                }
+                case "list_schedules": {
+                    return ScheduleEngine.listSummary(ctx);
+                }
+                case "cancel_schedule": {
+                    return ScheduleEngine.cancel(ctx, args.optString("id", ""));
+                }
+                case "file_write": {
+                    return workspaceWrite(ctx, args.optString("path", ""), args.optString("content", ""));
+                }
+                case "file_read": {
+                    return workspaceRead(ctx, args.optString("path", ""));
+                }
+                case "file_list": {
+                    return workspaceList(ctx);
+                }
+                case "clipboard_read": {
+                    return readClipboard(ctx);
+                }
+                case "clipboard_write": {
+                    return writeClipboard(ctx, args.optString("text", ""));
+                }
+                case "get_device_state": {
+                    return deviceStateSummary(ctx);
+                }
+                case "calculate": {
+                    return evalMath(args.optString("expr", args.optString("expression", "")));
                 }
                 case "calendar_event": {
                     Intent i = new Intent(Intent.ACTION_INSERT);
@@ -612,6 +718,176 @@ public class AbilityEngine {
             }
         } catch (Exception ex) {
             return "Tool error (" + tool + "): " + ex.getMessage();
+        }
+    }
+
+    public static File workspaceDir(Context ctx) {
+        File ext = ctx.getExternalFilesDir("workspace");
+        File d = ext != null ? ext : new File(ctx.getFilesDir(), "workspace");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    private static File safeWorkspaceFile(Context ctx, String relPath) throws IOException {
+        if (relPath == null || relPath.trim().isEmpty()) throw new IOException("Missing file path");
+        String clean = relPath.trim().replace("\\", "/");
+        if (clean.startsWith("/")) clean = clean.substring(1);
+        File root = workspaceDir(ctx).getCanonicalFile();
+        File target = new File(root, clean).getCanonicalFile();
+        if (!target.getPath().startsWith(root.getPath())) throw new IOException("Path outside Orbit workspace");
+        return target;
+    }
+
+    private static String workspaceWrite(Context ctx, String relPath, String content) {
+        try {
+            File f = safeWorkspaceFile(ctx, relPath);
+            if (f.getParentFile() != null) f.getParentFile().mkdirs();
+            try (FileOutputStream fos = new FileOutputStream(f)) {
+                fos.write((content != null ? content : "").getBytes(UTF_8));
+            }
+            return "Wrote " + f.length() + " bytes to workspace/" + relPath;
+        } catch (Exception ex) {
+            return "file_write failed: " + ex.getMessage();
+        }
+    }
+
+    private static String workspaceRead(Context ctx, String relPath) {
+        try {
+            File f = safeWorkspaceFile(ctx, relPath);
+            if (!f.exists()) return "File not found: workspace/" + relPath;
+            try (FileInputStream in = new FileInputStream(f)) {
+                byte[] buf = new byte[(int) Math.min(f.length(), 12000)];
+                int n = in.read(buf);
+                return n > 0 ? new String(buf, 0, n, UTF_8) : "(empty file)";
+            }
+        } catch (Exception ex) {
+            return "file_read failed: " + ex.getMessage();
+        }
+    }
+
+    private static String workspaceList(Context ctx) {
+        File root = workspaceDir(ctx);
+        StringBuilder sb = new StringBuilder("Orbit Workspace files:\n");
+        List<String> files = new ArrayList<>();
+        collectFiles(root, "", files);
+        if (files.isEmpty()) return "Workspace is empty.";
+        for (String s : files) sb.append("- ").append(s).append("\n");
+        return sb.toString().trim();
+    }
+
+    private static void collectFiles(File dir, String prefix, List<String> out) {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        Arrays.sort(list, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        for (File f : list) {
+            if (out.size() >= 40) return;
+            String p = prefix.isEmpty() ? f.getName() : (prefix + "/" + f.getName());
+            if (f.isDirectory()) collectFiles(f, p, out);
+            else out.add(p + " (" + f.length() + " B)");
+        }
+    }
+
+    private static String readClipboard(Context ctx) {
+        final String[] holder = new String[]{""};
+        final Object lock = new Object();
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+                    CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(ctx);
+                    if (cs != null) holder[0] = cs.toString();
+                }
+            } catch (Exception ignored) {}
+            synchronized (lock) { lock.notifyAll(); }
+        });
+        synchronized (lock) { try { lock.wait(1000); } catch (InterruptedException ignored) {} }
+        return holder[0].isEmpty() ? "Clipboard is empty" : ("Clipboard: " + holder[0]);
+    }
+
+    private static String writeClipboard(Context ctx, String text) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Orbit", text != null ? text : ""));
+            } catch (Exception ignored) {}
+        });
+        return "Copied to clipboard";
+    }
+
+    private static String deviceStateSummary(Context ctx) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Time: ").append(new SimpleDateFormat("EEE, MMM d yyyy HH:mm:ss z", Locale.US).format(new Date())).append("\n");
+        try {
+            BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
+            if (bm != null) {
+                int pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                boolean chg = bm.isCharging();
+                sb.append("Battery: ").append(pct).append("%").append(chg ? " (charging)" : "").append("\n");
+            }
+        } catch (Exception ignored) {}
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                int max = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                sb.append("Media volume: ").append(Math.round(cur * 100f / max)).append("%");
+                sb.append(am.isMusicActive() ? " (playing)" : " (idle)").append("\n");
+            }
+        } catch (Exception ignored) {}
+        String bt = BluetoothAudioHelper.connectedHeadsetName(ctx);
+        sb.append("Bluetooth audio: ").append(bt.isEmpty() ? "none" : bt).append("\n");
+        sb.append("Native Automation: ").append(OrbitAutomationService.isRunning() ? "active" : "paused").append("\n");
+        sb.append("Wake Word: ").append(OrbitWakeWordService.isRunning() ? "active" : "off");
+        return sb.toString();
+    }
+
+    private static String evalMath(String expr) {
+        if (expr == null || expr.trim().isEmpty()) return "Missing expression";
+        try {
+            double val = new MathParser(expr).parse();
+            if (val == Math.rint(val) && Math.abs(val) < 1e15) return expr.trim() + " = " + (long) val;
+            return expr.trim() + " = " + String.format(Locale.US, "%.6f", val).replaceAll("0+$", "").replaceAll("\\.$", "");
+        } catch (Exception ex) {
+            return "Math error: " + ex.getMessage();
+        }
+    }
+
+    private static class MathParser {
+        final String s; int pos = -1, ch;
+        MathParser(String str) { this.s = str; }
+        void next() { ch = (++pos < s.length()) ? s.charAt(pos) : -1; }
+        boolean eat(int c) { while (ch == ' ') next(); if (ch == c) { next(); return true; } return false; }
+        double parse() { next(); double x = parseExpr(); if (pos < s.length()) throw new RuntimeException("Unexpected: " + (char) ch); return x; }
+        double parseExpr() { double x = parseTerm(); for (;;) { if (eat('+')) x += parseTerm(); else if (eat('-')) x -= parseTerm(); else return x; } }
+        double parseTerm() { double x = parseFactor(); for (;;) { if (eat('*')) x *= parseFactor(); else if (eat('/')) x /= parseFactor(); else if (eat('%')) x %= parseFactor(); else return x; } }
+        double parseFactor() {
+            if (eat('+')) return parseFactor();
+            if (eat('-')) return -parseFactor();
+            double x;
+            int sp = pos;
+            if (eat('(')) { x = parseExpr(); eat(')'); }
+            else if ((ch >= '0' && ch <= '9') || ch == '.') {
+                while ((ch >= '0' && ch <= '9') || ch == '.') next();
+                x = Double.parseDouble(s.substring(sp, pos));
+            } else if (ch >= 'a' && ch <= 'z') {
+                while (ch >= 'a' && ch <= 'z') next();
+                String fn = s.substring(sp, pos);
+                if (fn.equals("pi")) return Math.PI;
+                if (fn.equals("e")) return Math.E;
+                x = parseFactor();
+                switch (fn) {
+                    case "sqrt": x = Math.sqrt(x); break;
+                    case "abs": x = Math.abs(x); break;
+                    case "sin": x = Math.sin(Math.toRadians(x)); break;
+                    case "cos": x = Math.cos(Math.toRadians(x)); break;
+                    case "tan": x = Math.tan(Math.toRadians(x)); break;
+                    case "log": x = Math.log10(x); break;
+                    case "ln": x = Math.log(x); break;
+                    default: throw new RuntimeException("Unknown fn: " + fn);
+                }
+            } else throw new RuntimeException("Unexpected: " + (char) ch);
+            if (eat('^')) x = Math.pow(x, parseFactor());
+            return x;
         }
     }
 

@@ -39,6 +39,7 @@ public class Main extends Activity {
     final String[] modes = {"CPU", "Vulkan", "OpenCL", "Hexagon"};
     final String[] routeLabels = {"Hybrid (Auto)", "Local only", "Cloud only"};
     final String[] layerLabels = {"All", "24", "16", "8", "4"};
+    final String[] wakeSensLabels = {"Strict (fewest false triggers)", "Balanced (recommended)", "Sensitive"};
     final int[] layerValues = {-1, 24, 16, 8, 4};
 
     SharedPreferences prefs;
@@ -47,13 +48,14 @@ public class Main extends Activity {
     TextView status, model, routePill, answer, answerMeta;
     ImageView sendBtn, micBtn, settingsBtn;
     EditText input;
-    int mode, threads, window, limit, gpuLayers, routeMode, kokoroSpeaker;
+    int mode, threads, window, limit, gpuLayers, routeMode, kokoroSpeaker, wakeSensitivity;
     String history = "", path = "", name = "", crashedMode = "", currentChatId = UUID.randomUUID().toString(), pendingSpeech = "";
     String cloudUrl = "https://openrouter.ai/api/v1", cloudKey = "", cloudModel = "google/gemini-2.5-flash";
+    String firecrawlKey = "", searxUrl = "", crawl4aiUrl = "", crawl4aiKey = "";
     List<CloudClient.Turn> turns = new ArrayList<>();
     AtomicBoolean cloudCancel = new AtomicBoolean(false);
     public static volatile boolean mainForeground = false;
-    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, localWakeWord, xiaoaiBridge, listening, voiceTurn, activeCloud, pendingVoiceLaunch;
+    boolean busy, thinking, flashAttn, kvQ8, offloadKqv, vkFp16, specNgram, speakReplies, localWakeWord, xiaoaiBridge, wakeIgnoreSpeaker, btVoiceMic, btWakeMic, listening, voiceTurn, activeCloud, pendingVoiceLaunch;
     SpeechRecognizer recognizer;
     TextToSpeech tts;
     boolean ttsReady;
@@ -291,6 +293,10 @@ public class Main extends Activity {
     @Override public void onCreate(Bundle state) {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
         initPalette();
         prefs = getSharedPreferences("orbit", 0);
         path = prefs.getString("file", "");
@@ -304,7 +310,12 @@ public class Main extends Activity {
         cloudUrl = prefs.getString("cloud_url", "https://openrouter.ai/api/v1");
         cloudKey = prefs.getString("cloud_key", "");
         cloudModel = prefs.getString("cloud_model", "google/gemini-2.5-flash");
+        firecrawlKey = prefs.getString("firecrawl_key", "");
+        searxUrl = prefs.getString("searx_url", "");
+        crawl4aiUrl = prefs.getString("crawl4ai_url", "");
+        crawl4aiKey = prefs.getString("crawl4ai_key", "");
         kokoroSpeaker = prefs.getInt("kokoro_speaker", 1); // af_bella
+        wakeSensitivity = prefs.getInt("wake_sensitivity", 1);
         thinking = prefs.getBoolean("think", false);
         flashAttn = prefs.getBoolean("fa", false);
         kvQ8 = prefs.getBoolean("kvq8", false);
@@ -314,6 +325,9 @@ public class Main extends Activity {
         speakReplies = prefs.getBoolean("tts", true);
         localWakeWord = prefs.getBoolean("local_wake_word", true);
         xiaoaiBridge = prefs.getBoolean("xiaoai_bridge", false);
+        wakeIgnoreSpeaker = prefs.getBoolean("wake_ignore_speaker", true);
+        btVoiceMic = prefs.getBoolean("bt_voice_mic", true);
+        btWakeMic = prefs.getBoolean("bt_wake_mic", false);
         if (localWakeWord && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             OrbitWakeWordService.start(this);
         }
@@ -492,6 +506,19 @@ public class Main extends Activity {
         }
     }
 
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        int kc = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+            && (kc == KeyEvent.KEYCODE_VOICE_ASSIST || kc == KeyEvent.KEYCODE_HEADSETHOOK)) {
+            if (!listening) {
+                if (busy) { stopped = true; cloudCancel.set(true); stopNative(); }
+                root.postDelayed(this::startVoice, 120);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     void handleAssistIntent(Intent intent) {
         if (intent == null) return;
         String autoPrompt = intent.getStringExtra("orbit_prompt");
@@ -505,12 +532,21 @@ public class Main extends Activity {
             }, 250);
             return;
         }
-        boolean assist = Intent.ACTION_ASSIST.equals(intent.getAction()) || intent.getBooleanExtra("orbit_voice", false);
+        String act = intent.getAction();
+        boolean assist = Intent.ACTION_ASSIST.equals(act)
+            || Intent.ACTION_VOICE_COMMAND.equals(act)
+            || "android.speech.action.VOICE_SEARCH_HANDS_FREE".equals(act)
+            || intent.getBooleanExtra("orbit_voice", false);
         if (assist) {
             intent.removeExtra("orbit_voice");
-            if (hasWindowFocus()) {
+            if (busy) {
+                stopped = true;
+                cloudCancel.set(true);
+                stopNative();
+            }
+            if (hasWindowFocus() || mainForeground) {
                 root.postDelayed(() -> {
-                    if (!busy && !listening) startVoice();
+                    if (!listening) startVoice();
                 }, 140);
             } else {
                 pendingVoiceLaunch = true;
@@ -526,6 +562,7 @@ public class Main extends Activity {
 
     void stopVoice() {
         listening = false;
+        BluetoothAudioHelper.stopBluetoothMic(this);
         OrbitWakeWordService.pauseForStt(false);
         if (recognizer != null) {
             try { recognizer.stopListening(); recognizer.cancel(); } catch (Exception ignored) {}
@@ -586,6 +623,10 @@ public class Main extends Activity {
         if (tts != null) tts.stop();
         KokoroTts.stop();
         OrbitWakeWordService.pauseForStt(true);
+        boolean btUsed = false;
+        if (btVoiceMic && BluetoothAudioHelper.isBluetoothAudioConnected(this)) {
+            btUsed = BluetoothAudioHelper.startBluetoothMic(this);
+        }
         destroyRecognizer();
         ComponentName googleStt = new ComponentName(
             "com.google.android.tts",
@@ -643,7 +684,7 @@ public class Main extends Activity {
         listening = true;
         micBtn.setBackground(shape(cPrimary, 0, 21, true));
         micBtn.setColorFilter(cOnPrimary, PorterDuff.Mode.SRC_IN);
-        status.setText("Listening  ●○○○");
+        status.setText(btUsed ? "Listening (Bluetooth)  ●○○○" : "Listening  ●○○○");
         Intent ri = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         ri.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         ri.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
@@ -686,7 +727,8 @@ public class Main extends Activity {
 
     void refreshChrome() {
         model.setText(path.isEmpty() ? "+  Import a GGUF model" : name + "   ▾");
-        routePill.setText(routeMode == 2 ? "CLOUD  ·  v2.3" : (hasCloud() && routeMode == 0 ? "HYBRID VISION  ·  v2.3" : "ON-DEVICE AGENT  ·  v2.3"));
+        String btTag = BluetoothAudioHelper.isBluetoothAudioConnected(this) ? "  ·  BT" : "";
+        routePill.setText((routeMode == 2 ? "CLOUD AGENT  ·  v3.0" : (hasCloud() && routeMode == 0 ? "HYBRID AGENT OS  ·  v3.0" : "ON-DEVICE AGENT  ·  v3.0")) + btTag);
         status.setText(profile());
     }
 
@@ -723,13 +765,13 @@ public class Main extends Activity {
         // Material 3 Expressive Hero
         LinearLayout hero = line(false);
         hero.setPadding(dp(4), dp(6), dp(4), dp(4));
-        hero.addView(text((path.isEmpty() && !hasCloud()) ? "Your model.\nYour phone." : "How can I help?", 32, cOnSurface, true));
-        gap(hero, 8);
+        hero.addView(text((path.isEmpty() && !hasCloud()) ? "Your model.\nYour phone." : "Orbit Agent OS", 32, cOnSurface, true));
+        gap(hero, 6);
         hero.addView(text((path.isEmpty() && !hasCloud())
             ? "Import a local GGUF model or connect OpenRouter in Tune to start."
-            : "Control music, timers, maps, apps, and teach Orbit new native phone macros via AGENT.md — zero extra apps.", 14, cOnSurfaceVar, false));
+            : "Web research, browser reading, persistent memory, modular skills, schedules, and live screen automation.", 14, cOnSurfaceVar, false));
         chat.addView(hero, -1, -2);
-        gap(chat, 18);
+        gap(chat, 16);
 
         if (path.isEmpty() && !hasCloud()) {
             LinearLayout row = line(true);
@@ -738,41 +780,41 @@ public class Main extends Activity {
             row.addView(chip("Cloud setup", cCard, cOnSurface, cOutline, this::tune));
             chat.addView(row);
         } else {
-            // 2x2 Material 3 Quick-Action Card Grid (Claude / Gemini inspired)
+            // 2x2 Material 3 Quick-Action Card Grid (Hermes / OpenClaw for Android)
             LinearLayout g1 = line(true);
-            fill(g1, actionCard("Play music", "Spotify & media controls", () -> {
-                input.setText("Play ");
+            fill(g1, actionCard("Web Research", "Search & read pages as MD", () -> {
+                input.setText("Research the latest ");
                 input.setSelection(input.length());
                 input.requestFocus();
             }));
             gap(g1, 10);
-            fill(g1, actionCard("Set a timer", "Alarms, timers & torch", () -> {
-                input.setText("Set a 5 minute timer");
+            fill(g1, actionCard("Morning Brief", "Time, battery, weather & news", () -> {
+                input.setText("Give me my morning briefing");
                 start(false);
             }));
             chat.addView(g1, -1, -2);
             gap(chat, 10);
 
             LinearLayout g2 = line(true);
-            fill(g2, actionCard("Create ability", "Native UI macros (no Tasker)", () -> {
-                input.setText("Create a native ability to ");
-                input.setSelection(input.length());
-                input.requestFocus();
+            fill(g2, actionCard("Play Music", "Spotify Liked Songs & tracks", () -> {
+                input.setText("Play a song from my liked songs");
+                start(false);
             }));
             gap(g2, 10);
-            fill(g2, actionCard("Speed test", "Benchmark local backend", () -> {
-                if (!busy && !path.isEmpty()) start(true);
-                else note("Import a local GGUF first");
+            fill(g2, actionCard("Teach Skill", "Create SKILL.md or macro", () -> {
+                input.setText("Create a new skill to ");
+                input.setSelection(input.length());
+                input.requestFocus();
             }));
             chat.addView(g2, -1, -2);
             gap(chat, 14);
 
             LinearLayout pills = line(true);
+            pills.addView(chip("Agent Hub", cPrimaryContainer, cOnPrimaryContainer, 0, this::showAbilities));
+            gap(pills, 8);
             pills.addView(chip("History (" + ChatStore.listAll(this).size() + ")", cSecondaryContainer, cOnPrimaryContainer, 0, this::showHistory));
             gap(pills, 8);
             pills.addView(chip("AGENT.md", cSurfaceContainer, cOnSurface, cOutline, this::showAgentMd));
-            gap(pills, 8);
-            pills.addView(chip("Log", cCard, cOnSurfaceVar, cOutline, this::showLog));
             chat.addView(pills);
         }
     }
@@ -1123,10 +1165,21 @@ public class Main extends Activity {
         EditText ck = field(l, "API Key", cloudKey, "sk-or-v1-...", true);
         EditText cm = field(l, "Cloud Model ID", cloudModel, "google/gemini-2.5-flash", false);
 
-        sectionHeader(l, "LOCAL KOKORO VOICE & WAKE WORD");
+        sectionHeader(l, "WEB, BROWSER & RESEARCH APIS (FREE DEFAULTS BUILT IN)");
+        l.addView(text("DuckDuckGo Search + Jina Reader (JS→Markdown) work free with zero keys. Add Firecrawl or your self-hosted SearXNG/Crawl4AI below if desired:", 12, cOnSurfaceVar, false));
+        gap(l, 4);
+        EditText fcKey = field(l, "Firecrawl API Key (optional, free tier)", firecrawlKey, "fc-...", true);
+        EditText sxUrl = field(l, "SearXNG Base URL (optional)", searxUrl, "http://10.77.0.2:8080", false);
+        EditText c4Url = field(l, "Crawl4AI Base URL (optional)", crawl4aiUrl, "http://10.77.0.2:11235", false);
+        EditText c4Key = field(l, "Crawl4AI Bearer Token (optional)", crawl4aiKey, "token...", true);
+
+        sectionHeader(l, "LOCAL KOKORO VOICE, WAKE WORD & BLUETOOTH");
         l.addView(text("Local Kokoro-82M: " + (KokoroTts.isModelPresent(this) ? "READY ✓ (100% offline)" : "Not found in files/kokoro/"), 12, KokoroTts.isModelPresent(this) ? cPrimary : cOnSurfaceVar, true));
+        String btName = BluetoothAudioHelper.connectedHeadsetName(this);
+        l.addView(text("Bluetooth Audio: " + (btName.isEmpty() ? "Not connected" : (btName + " ✓ (button & mic ready)")), 12, btName.isEmpty() ? cOnSurfaceVar : cPrimary, true));
         gap(l, 4);
         Spinner kvSpk = options(l, "Kokoro Voice", KokoroTts.VOICE_LABELS, KokoroTts.VOICE_LABELS[Math.max(0, Math.min(kokoroSpeaker, KokoroTts.VOICE_LABELS.length - 1))]);
+        Spinner wsSp = options(l, "\"Hey Orbit\" Wake Sensitivity", wakeSensLabels, wakeSensLabels[Math.max(0, Math.min(wakeSensitivity, 2))]);
         gap(l, 6);
         l.addView(chip("Test Kokoro Voice ▶", cSecondaryContainer, cOnPrimaryContainer, 0, () ->
             KokoroTts.speak(this, kvSpk.getSelectedItemPosition(), "Hey! Orbit local Kokoro voice is online and running completely on your phone.", () -> note("Kokoro fallback triggered"))));
@@ -1172,9 +1225,24 @@ public class Main extends Activity {
         l.addView(spk);
 
         CheckBox lww = new CheckBox(this);
-        lww.setText("Custom \"Hey Orbit\" English wake word (100% local, ~2%/hr)");
+        lww.setText("Custom \"Hey Orbit\" / \"Okay Orbit\" wake word (echo-cancelled)");
         lww.setChecked(localWakeWord);
         l.addView(lww);
+
+        CheckBox wis = new CheckBox(this);
+        wis.setText("Ignore phone speaker media (prevents video false triggers)");
+        wis.setChecked(wakeIgnoreSpeaker);
+        l.addView(wis);
+
+        CheckBox bvm = new CheckBox(this);
+        bvm.setText("Use Bluetooth headset mic for voice input & BT button");
+        bvm.setChecked(btVoiceMic);
+        l.addView(bvm);
+
+        CheckBox bwm = new CheckBox(this);
+        bwm.setText("Use Bluetooth headset mic for \"Hey Orbit\" wake (when idle)");
+        bwm.setChecked(btWakeMic);
+        l.addView(bwm);
 
         CheckBox xb = new CheckBox(this);
         xb.setText("Mi AI DSP wake handoff (Xiaomi wake word → Orbit)");
@@ -1183,6 +1251,8 @@ public class Main extends Activity {
 
         gap(l, 10);
         LinearLayout toolsRow = line(true);
+        toolsRow.addView(chip("Agent Hub", cPrimaryContainer, cOnPrimaryContainer, 0, this::showAbilities));
+        gap(toolsRow, 8);
         toolsRow.addView(chip("AGENT.md", cSecondaryContainer, cOnPrimaryContainer, 0, this::showAgentMd));
         gap(toolsRow, 8);
         toolsRow.addView(chip("Log", cSurfaceContainer, cOnSurface, cOutline, this::showLog));
@@ -1193,7 +1263,7 @@ public class Main extends Activity {
         ScrollView s = new ScrollView(this);
         s.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Orbit Settings  ·  v2.3")
+            .setTitle("Orbit Settings  ·  v3.0")
             .setView(s)
             .setPositiveButton("Apply", (a, b) -> {
                 routeMode = rm.getSelectedItemPosition();
@@ -1202,7 +1272,12 @@ public class Main extends Activity {
                 cloudKey = ck.getText().toString().trim();
                 cloudModel = cm.getText().toString().trim();
                 if (cloudModel.isEmpty()) cloudModel = "google/gemini-2.5-flash";
+                firecrawlKey = fcKey.getText().toString().trim();
+                searxUrl = sxUrl.getText().toString().trim();
+                crawl4aiUrl = c4Url.getText().toString().trim();
+                crawl4aiKey = c4Key.getText().toString().trim();
                 kokoroSpeaker = kvSpk.getSelectedItemPosition();
+                wakeSensitivity = wsSp.getSelectedItemPosition();
                 mode = d.getSelectedItemPosition();
                 gpuLayers = layerValues[ng.getSelectedItemPosition()];
                 threads = Integer.parseInt("" + t.getSelectedItem());
@@ -1216,6 +1291,9 @@ public class Main extends Activity {
                 specNgram = spec.isChecked();
                 speakReplies = spk.isChecked();
                 localWakeWord = lww.isChecked();
+                wakeIgnoreSpeaker = wis.isChecked();
+                btVoiceMic = bvm.isChecked();
+                btWakeMic = bwm.isChecked();
                 xiaoaiBridge = xb.isChecked();
                 crashedMode = "";
                 prefs.edit()
@@ -1223,7 +1301,12 @@ public class Main extends Activity {
                     .putString("cloud_url", cloudUrl)
                     .putString("cloud_key", cloudKey)
                     .putString("cloud_model", cloudModel)
+                    .putString("firecrawl_key", firecrawlKey)
+                    .putString("searx_url", searxUrl)
+                    .putString("crawl4ai_url", crawl4aiUrl)
+                    .putString("crawl4ai_key", crawl4aiKey)
                     .putInt("kokoro_speaker", kokoroSpeaker)
+                    .putInt("wake_sensitivity", wakeSensitivity)
                     .putInt("mode", mode)
                     .putInt("ngl", gpuLayers)
                     .putInt("threads", threads)
@@ -1237,10 +1320,17 @@ public class Main extends Activity {
                     .putBoolean("spec_ngram", specNgram)
                     .putBoolean("tts", speakReplies)
                     .putBoolean("local_wake_word", localWakeWord)
+                    .putBoolean("wake_ignore_speaker", wakeIgnoreSpeaker)
+                    .putBoolean("bt_voice_mic", btVoiceMic)
+                    .putBoolean("bt_wake_mic", btWakeMic)
                     .putBoolean("xiaoai_bridge", xiaoaiBridge)
                     .apply();
-                if (localWakeWord) OrbitWakeWordService.start(this);
-                else OrbitWakeWordService.stop(this);
+                if (localWakeWord) {
+                    OrbitWakeWordService.requestReload();
+                    OrbitWakeWordService.start(this);
+                } else {
+                    OrbitWakeWordService.stop(this);
+                }
                 refreshChrome();
                 if (turns.isEmpty()) reset();
             })
@@ -1313,29 +1403,90 @@ public class Main extends Activity {
     }
 
     void showAbilities() {
-        List<AbilityEngine.Ability> list = AbilityEngine.loadAll(this);
+        List<AbilityEngine.Ability> macros = AbilityEngine.loadAll(this);
+        List<MemoryStore.Entry> mems = MemoryStore.loadAll(this);
+        List<SkillStore.Skill> skills = SkillStore.listAll(this);
+        List<ScheduleEngine.Job> jobs = ScheduleEngine.loadAll(this);
+
         LinearLayout l = line(false);
         l.setPadding(dp(20), dp(12), dp(20), dp(12));
         boolean autoOn = OrbitAutomationService.isRunning();
-        l.addView(text("Native Automation Engine: " + (autoOn ? "ACTIVE ✓ (zero external apps)" : "DISABLED — enable in Accessibility"), 13, autoOn ? cPrimary : cOnError, true));
+        boolean wakeOn = OrbitWakeWordService.isRunning();
+        String btName = BluetoothAudioHelper.connectedHeadsetName(this);
+
+        l.addView(text("Automation: " + (autoOn ? "ACTIVE ✓" : "PAUSED")
+            + "   ·   Wake: " + (wakeOn ? "ACTIVE ✓" : "OFF")
+            + (btName.isEmpty() ? "" : ("   ·   BT: " + btName)), 12, autoOn ? cPrimary : cOnError, true));
         if (!autoOn) {
             gap(l, 6);
-            l.addView(chip("Open Accessibility Settings", cPrimaryContainer, cOnPrimaryContainer, 0, () ->
+            l.addView(chip("Enable Native Automation", cPrimaryContainer, cOnPrimaryContainer, 0, () ->
                 startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))));
         }
-        gap(l, 8);
-        l.addView(text("16 built-in tools: play_music, media_control, set_volume, set_timer, set_alarm, navigate, open_app, flashlight, send_sms, call, web_search, calendar_event, ui_click, ui_type, ui_global, read_screen.", 12, cOnSurfaceVar, false));
-        gap(l, 12);
-        if (list.isEmpty()) {
-            l.addView(text("No custom native macros yet.\nAsk Orbit to create one — it reads AGENT.md and runs it directly with zero external apps.", 14, cOnSurface, false));
+
+        sectionHeader(l, "PERSISTENT MEMORY (" + mems.size() + ")");
+        if (mems.isEmpty()) {
+            l.addView(text("No memories saved yet. Tell Orbit \"Remember that…\" to persist facts across chats.", 12, cOnSurfaceVar, false));
         } else {
-            for (AbilityEngine.Ability a : list) {
+            for (MemoryStore.Entry m : mems) {
                 LinearLayout card = line(false);
-                card.setBackground(shape(cSurfaceContainer, cOutline, 16, false));
-                card.setPadding(dp(14), dp(12), dp(14), dp(12));
-                card.addView(text(a.name + "  (" + a.kind + ")", 15, cOnSurface, true));
-                if (!a.description.isEmpty()) card.addView(text(a.description, 13, cOnSurfaceVar, false));
-                gap(card, 8);
+                card.setBackground(shape(cSurfaceContainer, cOutline, 14, false));
+                card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                card.addView(text(m.key + "  [" + m.category + "]", 13, cOnSurface, true));
+                card.addView(text(m.content, 12, cOnSurfaceVar, false));
+                gap(card, 6);
+                card.addView(chip("Forget", cErrorBg, cOnError, 0, () -> {
+                    note(MemoryStore.delete(this, m.key));
+                }));
+                l.addView(card, -1, -2);
+                gap(l, 6);
+            }
+        }
+
+        sectionHeader(l, "AGENT SKILLS (" + skills.size() + " SKILL.md)");
+        for (SkillStore.Skill sk : skills) {
+            LinearLayout card = line(false);
+            card.setBackground(shape(cSurfaceContainer, cOutline, 14, true));
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            card.addView(text(sk.name + "  (" + sk.slug + ")", 13, cOnSurface, true));
+            if (!sk.description.isEmpty()) card.addView(text(sk.description, 12, cOnSurfaceVar, false));
+            card.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("SKILL.md · " + sk.name)
+                .setMessage(sk.body)
+                .setNegativeButton("Close", null)
+                .setNeutralButton("Delete", (a, b) -> note(SkillStore.delete(this, sk.slug)))
+                .show());
+            l.addView(card, -1, -2);
+            gap(l, 6);
+        }
+
+        sectionHeader(l, "SCHEDULED TASKS (" + jobs.size() + ")");
+        if (jobs.isEmpty()) {
+            l.addView(text("No scheduled tasks. Ask Orbit to \"Schedule a morning briefing in 60 minutes\".", 12, cOnSurfaceVar, false));
+        } else {
+            for (ScheduleEngine.Job j : jobs) {
+                LinearLayout card = line(false);
+                card.setBackground(shape(cSurfaceContainer, cOutline, 14, false));
+                card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                card.addView(text(j.title + " (" + j.id + ")", 13, cOnSurface, true));
+                if (!j.prompt.isEmpty()) card.addView(text(j.prompt, 12, cOnSurfaceVar, false));
+                gap(card, 6);
+                card.addView(chip("Cancel", cErrorBg, cOnError, 0, () -> note(ScheduleEngine.cancel(this, j.id))));
+                l.addView(card, -1, -2);
+                gap(l, 6);
+            }
+        }
+
+        sectionHeader(l, "CUSTOM NATIVE MACROS (" + macros.size() + ")");
+        if (macros.isEmpty()) {
+            l.addView(text("No custom UI macros yet. Ask Orbit to create one — runs natively with zero external apps.", 12, cOnSurfaceVar, false));
+        } else {
+            for (AbilityEngine.Ability a : macros) {
+                LinearLayout card = line(false);
+                card.setBackground(shape(cSurfaceContainer, cOutline, 14, false));
+                card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                card.addView(text(a.name + "  (" + a.kind + ")", 13, cOnSurface, true));
+                if (!a.description.isEmpty()) card.addView(text(a.description, 12, cOnSurfaceVar, false));
+                gap(card, 6);
                 LinearLayout acts = line(true);
                 acts.addView(chip("Run ▶", cPrimaryContainer, cOnPrimaryContainer, 0, () -> note(AbilityEngine.execute(this, a, "", ""))));
                 gap(acts, 6);
@@ -1345,13 +1496,14 @@ public class Main extends Activity {
                 }));
                 card.addView(acts);
                 l.addView(card, -1, -2);
-                gap(l, 10);
+                gap(l, 6);
             }
         }
+
         ScrollView sv = new ScrollView(this);
         sv.addView(l);
         new AlertDialog.Builder(this)
-            .setTitle("Phone Control & Abilities (" + list.size() + ")")
+            .setTitle("Orbit Agent Hub  ·  35+ Tools")
             .setView(sv)
             .setNeutralButton("Edit AGENT.md", (a, b) -> showAgentMd())
             .setNegativeButton("Close", null)
@@ -1464,7 +1616,7 @@ public class Main extends Activity {
             reqTurns.addAll(turns);
             reqTurns.add(new CloudClient.Turn("user", q));
             worker.execute(() -> {
-                final int MAX_STEPS = 8;
+                final int MAX_STEPS = 10;
                 String finalDisp = "";
                 String prevSig = "";
                 for (int step = 1; step <= MAX_STEPS && !stopped; step++) {
@@ -1512,19 +1664,20 @@ public class Main extends Activity {
                         answer.setText(renderMarkdown(dispUi));
                         renderAbilityCard(paUi);
                         if (cont) {
-                            answer = assistantBubble("Cloud · Step " + (curStep + 1), hasImg ? "Watching live screen…" : "Observing screen…");
-                            Toast.makeText(this, "Orbit Step " + (curStep + 1) + (hasImg ? " · watching screen" : ""), Toast.LENGTH_SHORT).show();
+                            answer = assistantBubble("Cloud · Step " + (curStep + 1), hasImg ? "Watching live screen…" : "Synthesizing tool output…");
+                            if (hasImg) Toast.makeText(this, "Orbit Step " + (curStep + 1) + " · watching screen", Toast.LENGTH_SHORT).show();
                         }
                         bottom();
                     });
                     if (!cont) break;
                     String loopWarn = (!pa.actionSig.isEmpty() && pa.actionSig.equals(prevSig))
-                        ? "\n[WARNING] You just repeated the exact same action. Do NOT repeat it — look at the live screenshot/coordinates and choose a different button or finish."
+                        ? "\n[WARNING] You just repeated the exact same action. Do NOT repeat it — choose a different action or finish."
                         : "";
                     prevSig = pa.actionSig;
                     String obsMsg = "[Step " + step + " Observation" + (hasImg ? " + Live Screenshot Attached" : "") + "]\n"
                         + pa.observation + loopWarn
-                        + "\nContinue toward the user's goal using ui_click/ui_tap/ui_swipe/ui_type, or omit [[CONTINUE]] when finished.";
+                        + (hasImg ? "\nContinue toward the user's goal using ui_click/ui_tap/ui_swipe/ui_type, or omit [[CONTINUE]] when finished."
+                                  : "\nUse the tool result(s) above to continue or provide your final concise answer (no tool call needed if done).");
                     // Keep only the latest screenshot in reqTurns to keep payload fast & lean
                     for (int ti = 0; ti < reqTurns.size(); ti++) {
                         CloudClient.Turn old = reqTurns.get(ti);
